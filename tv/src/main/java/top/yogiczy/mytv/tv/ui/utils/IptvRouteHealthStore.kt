@@ -33,6 +33,9 @@ data class IptvRouteHealth(
     val fatalErrorCount: Int = 0,
     val lastUpdatedAt: Long = 0,
     val lastFailedBufferAt: Long = 0,
+    val supplyRatio: Double? = null,
+    val supplyMeasuredAt: Long = 0,
+    val supplyRecoveryWindows: Int = 0,
 )
 
 enum class IptvPlaybackMode {
@@ -297,7 +300,7 @@ object IptvRouteHealthStore {
     internal fun hasRecentStableSuccess(health: IptvRouteHealth?, now: Long): Boolean =
         health != null && health.lastStableAt > 0L &&
             now - health.lastStableAt in 0L..86_400_000L &&
-            health.lastStableAt > health.lastFailureAt &&
+            health.lastStableAt > health.lastFailureAt && !supplyLimited(health, now) &&
             health.consecutiveFailures == 0 &&
             (health.bufferRatioEwma ?: 0.0) < 0.15 &&
             (health.lastBufferIssueAt == 0L || health.stableWatchSinceBufferIssueMs >= 60_000L)
@@ -405,7 +408,32 @@ object IptvRouteHealthStore {
 
     // Isolate recent trouble by source, network and transport. Historical
     // success should not keep a stuttering 4K feed ahead of untried HD.
+    internal fun supplyLimited(record: IptvRouteHealth, now: Long): Boolean =
+        record.supplyMeasuredAt > 0 && now - record.supplyMeasuredAt in 0L..BUFFER_ISSUE_PROFILE_EXPIRY_MS &&
+            (record.supplyRatio ?: 1.0) < 0.85
+
+    internal fun withSupply(record: IptvRouteHealth, sample: Double, now: Long): IptvRouteHealth {
+        if (sample !in 0.0..1.0) return record
+        val limited = supplyLimited(record, now)
+        // Two healthy windows clear a penalty. Do not refresh an old penalty on recovery.
+        if (sample >= 0.97 && limited && record.supplyRecoveryWindows == 0) {
+            return record.copy(supplyRecoveryWindows = 1)
+        }
+        val ratio = if (limited && sample < 0.85) record.supplyRatio!! * 0.5 + sample * 0.5 else sample
+        if (!limited && sample >= 0.97 && record.supplyRatio == sample) return record
+        return record.copy(supplyRatio = ratio, supplyMeasuredAt = now, supplyRecoveryWindows = 0)
+    }
+
+    @Synchronized
+    internal fun markSupply(key: String, sample: Double, now: Long = System.currentTimeMillis()) {
+        val health = read()
+        val previous = health[key] ?: return
+        val next = withSupply(previous, sample, now)
+        if (next != previous) write(health.toMutableMap().apply { put(key, next) })
+    }
+
     internal fun recentBufferPressure(record: IptvRouteHealth, now: Long): Boolean =
+        supplyLimited(record, now) ||
         record.lastBufferIssueAt > 0L && now - record.lastBufferIssueAt in 0L..BUFFER_ISSUE_PROFILE_EXPIRY_MS &&
             record.stableWatchSinceBufferIssueMs < 60_000L
 
@@ -558,6 +586,10 @@ object IptvRouteHealthStore {
         val evidence = successScore + startupScore + stableWatchBonus - bufferPenalty -
             fatalPenalty - repeatedFailurePenalty - quickExitPenalty
         val score = 50.0 + qualityBonus + evidence * decay
+        if (supplyLimited(health, now)) {
+            // An old run of successes must not swamp a current shortage.
+            return min(46.0, score) - 35.0 * (1.0 - (health.supplyRatio ?: 1.0))
+        }
         return if (recentBufferPressure(health, now)) min(46.0, score) else score
     }
 

@@ -204,6 +204,9 @@ class IJKVideoPlayer(
         IjkMediaPlayer()
     }
 
+    internal val queuedVideoMs: Long
+        get() = runCatching { ijkPlayer.videoCachedDuration }.getOrDefault(-1L)
+
     private fun setOption() {
         ijkPlayer.apply {
             val softwareDecode = forceSoftwareDecode

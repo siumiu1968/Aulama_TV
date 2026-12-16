@@ -403,6 +403,7 @@ class Media3VideoPlayer(
     private val drainMonitor = RelayDrainMonitor()
 
     internal val relayBufferedMs get() = videoPlayer.totalBufferedDuration
+    internal var onSupplyDiscontinuity: () -> Unit = {}
 
     internal fun resetDrain() = drainMonitor.reset()
 
@@ -557,6 +558,14 @@ class Media3VideoPlayer(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             triggerIsPlayingChanged(isPlaying)
             checkStart(rendered = false)
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            onSupplyDiscontinuity()
         }
 
         override fun onRenderedFirstFrame() {

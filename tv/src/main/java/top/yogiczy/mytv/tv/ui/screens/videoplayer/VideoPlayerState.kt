@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJKVideoPlayer
+import top.yogiczy.mytv.tv.ui.utils.LiveSupplyMeter
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_AUDIO_ONLY_STARTUP
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_STARTUP_SEEK_LOOP
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LeTvVideoPlayer
@@ -252,7 +253,11 @@ class VideoPlayerState(
     private var standbyJob: Job? = null
     internal var onRelayDrain: (RelayDrainMonitor.Action, Long) -> Unit = { _, _ -> }
 
+    private val supplyMeter = LiveSupplyMeter()
+    internal var onLiveSupply: (Double) -> Unit = {}
+
     private fun clearDrain() {
+        supplyMeter.reset()
         (instance as? Media3VideoPlayer)?.resetDrain()?.let { onRelayDrain(it, 0L) }
     }
     private var appInForeground by mutableStateOf(false)
@@ -394,6 +399,7 @@ class VideoPlayerState(
     }
 
     fun seekTo(position: Long) {
+        supplyMeter.reset()
         instance?.seekTo(position)
     }
 
@@ -888,6 +894,9 @@ class VideoPlayerState(
             acceptsPlayerSessionCallback(sourceSession, activePlayerSession, hasTerminalRetry)
 
         source.initialize()
+        if (source is Media3VideoPlayer) source.onSupplyDiscontinuity = {
+            if (acceptsSourceCallback()) supplyMeter.reset()
+        }
         source.onResolution { width, height ->
             if (!acceptsSourceCallback()) return@onResolution
             if (width > 0 && height > 0) aspectRatio = width.toFloat() / height
@@ -963,6 +972,7 @@ class VideoPlayerState(
         source.onBuffering {
             if (!acceptsSourceCallback()) return@onBuffering
             isBuffering = it
+            supplyMeter.buffering(SystemClock.elapsedRealtime(), it)
             updateContinuousHealth()
             if (it) error = null
             if (!it) bufferingHealthJob?.cancel()
@@ -1018,6 +1028,16 @@ class VideoPlayerState(
         source.onCurrentPositionChanged {
             if (!acceptsSourceCallback()) return@onCurrentPositionChanged
             currentPosition = it
+            if (appInForeground && hasRenderedFirstFrame && !degradedReported &&
+                (isPlaying || isBuffering) && liveOffsetTargetMs == null
+            ) {
+                val queued = when (source) {
+                    is Media3VideoPlayer -> source.relayBufferedMs
+                    is IJKVideoPlayer -> source.queuedVideoMs
+                    else -> -1L
+                }
+                supplyMeter.sample(SystemClock.elapsedRealtime(), queued, isBuffering)?.let(onLiveSupply)
+            } else supplyMeter.reset()
             if (source is Media3VideoPlayer && currentRoute?.relayHls == true && appInForeground &&
                 hasRenderedFirstFrame && isPlaying && !isBuffering && !degradedReported
             ) source.sampleDrain()?.let { action -> onRelayDrain(action, source.relayBufferedMs) }
@@ -1062,6 +1082,7 @@ class VideoPlayerState(
         hasReadyStallBackup = { false }
         clearDrain()
         onRelayDrain = { _, _ -> }
+        onLiveSupply = {}
         confirmRelayStandby = { false }
         standbyJob?.cancel()
         onPlaybackIssueObservedListeners.clear()

@@ -425,6 +425,16 @@ class MainContentState(
             true
         }
 
+        videoPlayerState.onLiveSupply = supply@{ ratio ->
+            if (_currentPlaybackEpgProgramme != null || activeNetworkScope == IptvNetworkScope.UNKNOWN ||
+                !routeSuccessRecorded || activeNetworkScope != currentIptvNetworkScope(context)
+            ) return@supply
+            val candidate = currentPlaybackCandidate() ?: return@supply
+            if (candidate.transport == AulamaPlaybackTransport.RELAY && !relayPlanAllowed()) return@supply
+            IptvRouteHealthStore.markSupply(currentPlaybackHealthKey(), ratio)
+            log.d("TVTune supplyPct=${(ratio * 100).toInt()}")
+        }
+
         videoPlayerState.onRelayDrain = { action, bufferedMs ->
             clearRecoveryPlan()
             if (action == RelayDrainMonitor.Action.WARM) warmRecoveryPlan(bufferedMs)
