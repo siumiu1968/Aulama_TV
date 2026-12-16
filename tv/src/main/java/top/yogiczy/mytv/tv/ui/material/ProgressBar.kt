@@ -54,8 +54,8 @@ data class ProgressBarColors(
 object ProgressBarDefaults {
     @Composable
     fun colors(
-        barColor: Color = MaterialTheme.colorScheme.surface.copy(0.2f),
-        progressColor: Color = MaterialTheme.colorScheme.onSurface,
+        barColor: Color = MaterialTheme.colorScheme.onSurface.copy(0.24f),
+        progressColor: Color = MaterialTheme.colorScheme.primary,
     ): ProgressBarColors {
         return ProgressBarColors(
             barColor,

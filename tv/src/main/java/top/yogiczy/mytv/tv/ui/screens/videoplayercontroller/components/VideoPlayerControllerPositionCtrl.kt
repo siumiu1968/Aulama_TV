@@ -80,19 +80,23 @@ fun VideoPlayerControllerPositionCtrl(
     ) {
         VideoPlayerControllerBtn(
             imageVector = Icons.Default.KeyboardDoubleArrowLeft,
+            label = "後退 10 分鐘",
             onSelect = { seekForward(1000L * 60 * 10) },
         )
         VideoPlayerControllerBtn(
             imageVector = Icons.Default.ChevronLeft,
+            label = "後退 1 分鐘",
             onSelect = { seekForward(1000L * 60 * 1) },
         )
 
         VideoPlayerControllerBtn(
             imageVector = Icons.Default.ChevronRight,
+            label = "前進 1 分鐘",
             onSelect = { seekNext(1000L * 60 * 1) },
         )
         VideoPlayerControllerBtn(
             imageVector = Icons.Default.KeyboardDoubleArrowRight,
+            label = "前進 10 分鐘",
             onSelect = { seekNext(1000L * 60 * 10) },
         )
 
@@ -112,7 +116,11 @@ private fun VideoPlayerControllerPositionProgress(
 ) {
     val currentPosition = currentPositionProvider()
     val duration = durationProvider()
-    val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    if (duration.second <= duration.first) {
+        Text("直播", modifier = modifier)
+        return
+    }
+    val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     Row(
         modifier = modifier,
@@ -124,7 +132,7 @@ private fun VideoPlayerControllerPositionProgress(
         )
 
         ProgressBar(
-            process = (currentPosition - duration.first) / (duration.second - duration.first).toFloat(),
+            process = ((currentPosition - duration.first) / (duration.second - duration.first).toFloat()).coerceIn(0f, 1f),
             modifier = Modifier
                 .weight(1f)
                 .height(6.dp),

@@ -6,6 +6,67 @@ import org.junit.Test
 import java.net.InetAddress
 
 class AulamaAccountResponseParserTest {
+    private fun profile(fields: String): AulamaAccountProfile =
+        (AulamaAccountResponseParser.parseProfile(
+            200, """{"uid":"unit",$fields}""",
+        ) as ProfileParseResult.Success).profile
+
+    @Test
+    fun avatarMatchesTheActivePlanAndIsIndependentOfRelayPermission() {
+        val rows = mapOf(
+            "free" to null, "unexpected" to null, "pro_x1" to AvatarTier.PRO,
+            "pro_x2" to AvatarTier.PRO_X2, "pro_x5" to AvatarTier.PRO_X5, "max" to AvatarTier.MAX,
+        )
+        for ((plan, expected) in rows) {
+            val account = profile(""""policy":{"plan":"$plan"}""")
+            assertEquals(expected, account.avatarTier)
+            assertTrue(!account.isSuperAdmin)
+        }
+        assertEquals(AvatarTier.PRO_X2, profile(""""plan_label":"Pro ×2"""").avatarTier)
+        assertEquals(AvatarTier.SUPER_ADMIN,
+            profile(""""plan":"free","is_super_admin":true""").avatarTier)
+        assertEquals(null, profile(""""plan":"free"""").copy(role = "premium").avatarTier)
+        assertEquals(AvatarTier.PRO, profile(""""plan":null""").copy(role = "premium").avatarTier)
+    }
+
+    @Test
+    fun firstRecognisedPlanTakesPriorityOverLegacyRoleAndFlags() {
+        val pro = profile(""""role":"premium","plan":"unknown","policy":{"plan":"pro_x5"},"plan_label":"Max"""")
+        assertEquals(AvatarTier.PRO_X5, pro.avatarTier)
+        assertEquals("Pro ×5", pro.roleLabel)
+        assertEquals(AvatarTier.PRO_X2,
+            profile(""""role":"admin","plan":"pro_x2","policy":{"plan":"free"}""").avatarTier)
+        assertEquals("Max", profile(""""role":"admin"""").roleLabel)
+        assertEquals(AvatarTier.MAX, profile(""""is_admin":true""").avatarTier)
+        assertEquals(null, profile(""""isSuperAdmin":"true","isAdmin":"true"""").avatarTier)
+        assertEquals(null, profile(""""role":"free","is_admin":true""").avatarTier)
+        assertEquals(AvatarTier.PRO, profile(""""role":"premium","plan":"unknown"""").avatarTier)
+        assertEquals(AvatarTier.MAX,
+            profile(""""role":"premium","plan_label":"unknown","policy":{"plan_label":"Max"}""").avatarTier)
+    }
+
+    @Test
+    fun displayOnlySuperAdminFieldsNeverGrantRelayAccess() {
+        for (fields in listOf(""""plan_label":"Super Admin"""", """"isSuperAdmin":true,"plan":"free"""")) {
+            val account = profile(fields)
+            assertEquals(AvatarTier.SUPER_ADMIN, account.avatarTier)
+            assertTrue(!account.isSuperAdmin)
+            assertEquals("free", account.role)
+        }
+    }
+
+    @Test
+    fun accountPhotoSupportsTheExistingIdentityFormatsAndRejectsLocalFiles() {
+        assertEquals("https://aulama.org/p.png", profile(""""photo_url":"/p.png"""").photoUrl)
+        assertEquals("https://example.org/u", profile(""""avatar_url":"//example.org/u"""").photoUrl)
+        assertEquals("data:image/png;base64,YWJj",
+            profile(""""picture":"data:image/png;base64,YWJj"""").photoUrl)
+        assertEquals("data:image/webp;BASE64,YWJj",
+            profile(""""photo_url":"data:image/webp;BASE64,YWJj"""").photoUrl)
+        assertEquals(null, profile(""""photo_url":"file:///storage/user.jpg"""").photoUrl)
+        assertEquals(null, profile(""""photo_url":null""").photoUrl)
+    }
+
     @Test
     fun `account dns prefers ipv4 and retains ipv6 fallback`() {
         val ipv6 = InetAddress.getByName("2001:db8::1")

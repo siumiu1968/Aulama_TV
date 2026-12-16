@@ -1,15 +1,22 @@
 package top.yogiczy.mytv.tv.ui.screens.channelurl.components
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.graphics.Color
+import androidx.tv.material3.Border
+import androidx.tv.material3.IconButtonDefaults
+import top.yogiczy.mytv.tv.ui.theme.TvFocus
+import top.yogiczy.mytv.tv.ui.theme.TvText
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
+import top.yogiczy.mytv.tv.ui.theme.TvRowShape
+import androidx.tv.material3.LocalContentColor
+import androidx.compose.material.icons.filled.Check
+import top.yogiczy.mytv.tv.ui.theme.tvListColors
 import android.view.KeyEvent
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
@@ -30,9 +37,7 @@ import androidx.tv.material3.IconButton
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.RadioButton
 import androidx.tv.material3.Text
-import androidx.tv.material3.Border
 import top.yogiczy.mytv.core.data.utils.ChannelUtil
 import top.yogiczy.mytv.core.util.utils.isIPv6
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
@@ -43,6 +48,7 @@ fun ChannelUrlItem(
     modifier: Modifier = Modifier,
     urlProvider: () -> String = { "" },
     urlIdxProvider: () -> Int = { 0 },
+    qualityLabel: String = "",
     isSelectedProvider: () -> Boolean = { false },
     priorityRankProvider: () -> Int? = { null },
     externalRowFocusRequester: FocusRequester? = null,
@@ -58,80 +64,47 @@ fun ChannelUrlItem(
     val rowFocusRequester = externalRowFocusRequester ?: fallbackRowFocusRequester
     val priorityFocusRequester = remember(url) { FocusRequester() }
 
-    val itemShape = RoundedCornerShape(6.dp)
+    val itemShape = TvRowShape
 
     LaunchedEffect(isSelected, focusSelectedOnLaunch) {
         if (isSelected && focusSelectedOnLaunch) rowFocusRequester.saveRequestFocus()
     }
 
     ListItem(
-        modifier = modifier
-            .height(66.dp)
+        modifier = modifier.tvFocusLift()
+            .heightIn(min = 72.dp)
             .focusRequester(rowFocusRequester)
             .focusProperties { right = priorityFocusRequester },
         selected = isSelected,
         onClick = onSelected,
         shape = ListItemDefaults.shape(shape = itemShape),
-        colors = ListItemDefaults.colors(
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            focusedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            focusedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f),
-            selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            focusedSelectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            focusedSelectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        ),
+        colors = tvListColors(),
         scale = ListItemDefaults.scale(focusedScale = 1f),
-        border = ListItemDefaults.border(
-            focusedBorder = Border(
-                border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                shape = itemShape,
-            ),
-        ),
         headlineContent = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "線路 ${urlIdx + 1}",
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                )
-
-                if (ChannelUtil.isHybridWebViewUrl(url)) {
-                    Text(
-                        text = "混合 · ${ChannelUtil.getHybridWebViewUrlProvider(url)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 1,
-                    )
-                } else {
-                    val routeInfo = buildList {
-                        if (ChannelUtil.urlSupportPlayback(url)) add("回放")
-                        add(if (url.isIPv6()) "IPV6" else "IPV4")
-                    }.joinToString(" · ")
-                    Text(
-                        text = routeInfo,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("線路 ${urlIdx + 1}", style = MaterialTheme.typography.titleMedium)
+                if (isSelected) {
+                    Icon(Icons.Default.Check, "使用中", Modifier.size(18.dp))
                 }
             }
         },
         supportingContent = {
-            Text(
-                text = url,
-                modifier = Modifier.fillMaxWidth(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val details = remember(url, qualityLabel) {
+                buildList {
+                    if (qualityLabel.isNotBlank()) add(qualityLabel)
+                    if (ChannelUtil.isHybridWebViewUrl(url)) {
+                        add(ChannelUtil.getHybridWebViewUrlProvider(url))
+                    } else {
+                        if (ChannelUtil.urlSupportPlayback(url)) add("可回放")
+                        if (url.isIPv6()) add("IPv6")
+                        runCatching { java.net.URI(url).host }.getOrNull()?.let { add(it) }
+                    }
+                }.joinToString("   ")
+            }
+            Text(details, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                color = LocalContentColor.current.copy(alpha = 0.84f),
+                overflow = TextOverflow.Ellipsis)
         },
         trailingContent = {
             Row(
@@ -140,14 +113,21 @@ fun ChannelUrlItem(
             ) {
                 priorityRank?.let {
                     Text(
-                        text = "#$it",
+                        text = "優先 $it",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.tertiary,
+                        color = LocalContentColor.current,
                     )
                 }
                 IconButton(
+                    border = IconButtonDefaults.border(focusedBorder = Border.None, pressedBorder = Border.None),
+                    colors = IconButtonDefaults.colors(
+                        containerColor = Color.Transparent,
+                        contentColor = if (priorityRank == null) TvText else Color(0xFFFFCE72),
+                        focusedContainerColor = TvText,
+                        focusedContentColor = TvFocus,
+                    ),
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(36.dp)
                         .focusRequester(priorityFocusRequester)
                         .focusProperties {
                             left = rowFocusRequester
@@ -181,7 +161,6 @@ fun ChannelUrlItem(
                         modifier = Modifier.size(19.dp),
                     )
                 }
-                RadioButton(selected = isSelected, onClick = null)
             }
         },
     )

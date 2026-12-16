@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.tv.ui.utils
 
+import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
@@ -84,47 +85,62 @@ object IptvRouteHealthStore {
         transportIds: List<String> = listOf(DIRECT_TRANSPORT_ID),
         networkScope: IptvNetworkScope? = null,
     ): List<Int> {
-        val availableTransportIds = transportIds.distinct().ifEmpty {
-            listOf(DIRECT_TRANSPORT_ID)
-        }
+        val evidence = routeEvidence(routes, health, now, supports4k, transportIds, networkScope)
         return routes.indices.sortedWith(
-            compareBy<Int> { index ->
-                val records = availableTransportIds.mapNotNull { transportId ->
-                    candidateHealth(health, routes[index].url, transportId, networkScope)
-                }
-                if (records.isNotEmpty() && records.all { isCoolingDown(it, now) }) 1 else 0
-            }
-                .thenBy { index ->
-                    !supports4k && routes[index].quality ==
-                        top.yogiczy.mytv.core.data.entities.channel.ChannelQuality.UHD_4K
-                }
-                .thenByDescending { index ->
-                    availableTransportIds.any { transportId ->
-                        hasRecentStableSuccess(
-                            candidateHealth(health, routes[index].url, transportId, networkScope),
-                            now,
-                        )
-                    }
-                }
-                .thenByDescending { index ->
-                    availableTransportIds.maxOf { transportId ->
-                        performanceScore(
-                            health = candidateHealth(
-                                health,
-                                routes[index].url,
-                                transportId,
-                                networkScope,
-                            ),
-                            now = now,
-                            quality = routes[index].quality,
-                            supports4k = supports4k,
-                        )
-                    } - autoSelectionPenalty(routes[index].url)
-                }
-                .thenByDescending { index -> routes[index].quality.rank }
-                .thenBy { index -> routes[index].sourceOrder }
+            compareBy<Int> { evidence[it].coolingDown }
+                .thenBy { !supports4k && routes[it].quality == ChannelQuality.UHD_4K }
+                .thenByDescending { evidence[it].stable }
+                .thenByDescending { evidence[it].score }
+                .thenByDescending { routes[it].quality.rank }
+                .thenBy { routes[it].sourceOrder }
         )
     }
+
+    // One snapshot per decision. Neither JSON decoding nor route hashing belongs in a sort comparator.
+    @Synchronized
+    internal fun snapshot(): Map<String, IptvRouteHealth> = read()
+
+    private data class RouteEvidence(val coolingDown: Boolean, val stable: Boolean, val score: Double)
+
+    private fun routeEvidence(
+        routes: List<ChannelRoute>,
+        health: Map<String, IptvRouteHealth>,
+        now: Long,
+        supports4k: Boolean,
+        transportIds: List<String>,
+        networkScope: IptvNetworkScope?,
+    ): List<RouteEvidence> {
+        val ids = transportIds.distinct().ifEmpty { listOf(DIRECT_TRANSPORT_ID) }
+        val hasHd = routes.any { it.quality == ChannelQuality.FULL_HD || it.quality == ChannelQuality.HD }
+        return routes.map { route ->
+            val candidates = ids.map { candidateHealth(health, route.url, it, networkScope) }
+            val known = candidates.filterNotNull()
+            val stable = known.any { hasRecentStableSuccess(it, now) }
+            // On a cold start UHD gets a capability bonus even without a single decoded frame.
+            // Prefer untried HD (50 points) until UHD starts promptly or proves stable.
+            val deferUhd = hasHd && route.quality == ChannelQuality.UHD_4K && !stable &&
+                known.none {
+                    it.successCount > 0 && it.lastSuccessAt > it.lastFailureAt &&
+                        !recentBufferPressure(it, now) &&
+                        it.averageStartupMs in 1..IptvPlaybackHealthPolicy.firstFrameTimeoutMs / 2
+                }
+            val score = candidates.maxOf { performanceScore(it, now, route.quality, supports4k) }
+            RouteEvidence(
+                coolingDown = known.isNotEmpty() && known.all { isCoolingDown(it, now) },
+                stable = stable,
+                score = (if (deferUhd) min(49.0, score) else score) - autoSelectionPenalty(route.url),
+            )
+        }
+    }
+
+    internal fun learnedScores(
+        routes: List<ChannelRoute>,
+        now: Long,
+        supports4k: Boolean,
+        transportIds: List<String>,
+        networkScope: IptvNetworkScope,
+    ): Map<Int, Double> = routeEvidence(routes, snapshot(), now, supports4k, transportIds, networkScope)
+        .mapIndexed { index, evidence -> index to evidence.score }.toMap()
 
     fun candidateKey(routeUrl: String, transportId: String): String =
         "${transportId.ifBlank { DIRECT_TRANSPORT_ID }}::$routeUrl"
@@ -171,20 +187,37 @@ object IptvRouteHealthStore {
     ): List<String> {
         val sourceOrder = orderedTransportIds.distinct()
         val rank = sourceOrder.withIndex().associate { (index, id) -> id to index }
+        val records = sourceOrder.associateWith { candidateHealth(health, routeUrl, it, networkScope) }
         return sourceOrder.sortedWith(
             compareBy<String> { transportId ->
-                if (isCoolingDown(candidateHealth(health, routeUrl, transportId, networkScope), now)) 1 else 0
+                if (isCoolingDown(records[transportId], now)) 1 else 0
             }.thenByDescending { transportId ->
-                hasRecentStableSuccess(candidateHealth(health, routeUrl, transportId, networkScope), now)
+                hasRecentStableSuccess(records[transportId], now)
             }.thenByDescending { transportId ->
                 performanceScore(
-                    health = candidateHealth(health, routeUrl, transportId, networkScope),
+                    health = records[transportId],
                     now = now,
                     quality = quality,
                     supports4k = supports4k,
                 )
             }.thenBy { transportId -> rank.getValue(transportId) }
         )
+    }
+
+    // An isolated quick first frame is not enough to bypass normal plan resolution.
+    internal fun prefersStableDirect(
+        route: ChannelRoute,
+        transportIds: List<String>,
+        health: Map<String, IptvRouteHealth>,
+        networkScope: IptvNetworkScope,
+        supports4k: Boolean,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val direct = candidateHealth(health, route.url, DIRECT_TRANSPORT_ID, networkScope)
+        if (!hasRecentStableSuccess(direct, now)) return false
+        return rankedTransportIds(
+            route.url, transportIds, health, route.quality, supports4k, networkScope, now,
+        ).firstOrNull() == DIRECT_TRANSPORT_ID
     }
 
     internal fun autoSelectionPenalty(url: String): Double {
@@ -246,11 +279,16 @@ object IptvRouteHealthStore {
      */
     private fun routeFingerprint(routeUrl: String): String {
         val canonical = canonicalRouteIdentity(routeUrl)
-        return MessageDigest.getInstance("SHA-256")
-            .digest(canonical.toByteArray(Charsets.UTF_8))
-            .joinToString(separator = "") { byte ->
-                "%02x".format(Locale.US, byte.toInt() and 0xff)
+        val bytes = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+        // Same persisted fingerprint as V3, without allocating 32 formatters per lookup.
+        val hex = "0123456789abcdef"
+        return buildString(bytes.size * 2) {
+            for (byte in bytes) {
+                val value = byte.toInt() and 0xff
+                append(hex[value ushr 4])
+                append(hex[value and 0xf])
             }
+        }
     }
 
     internal fun canonicalRouteIdentity(routeUrl: String): String {
@@ -296,6 +334,12 @@ object IptvRouteHealthStore {
         return VOLATILE_ROUTE_PARAMETER.containsMatchIn(normalized)
     }
 
+    // Isolate recent trouble by source, network and transport. Historical
+    // success should not keep a stuttering 4K feed ahead of untried HD.
+    internal fun recentBufferPressure(record: IptvRouteHealth, now: Long): Boolean =
+        record.lastBufferIssueAt > 0L && now - record.lastBufferIssueAt in 0L..BUFFER_ISSUE_PROFILE_EXPIRY_MS &&
+            record.stableWatchSinceBufferIssueMs < 60_000L
+
     internal fun performanceScore(
         health: IptvRouteHealth?,
         now: Long = System.currentTimeMillis(),
@@ -335,7 +379,8 @@ object IptvRouteHealthStore {
 
         val evidence = successScore + startupScore + stableWatchBonus - bufferPenalty -
             fatalPenalty - repeatedFailurePenalty - quickExitPenalty
-        return 50.0 + qualityBonus + evidence * decay
+        val score = 50.0 + qualityBonus + evidence * decay
+        return if (recentBufferPressure(health, now)) min(46.0, score) else score
     }
 
     internal fun cooldownDurationMs(consecutiveFailures: Int): Long {
@@ -350,19 +395,38 @@ object IptvRouteHealthStore {
         currentUnavailable: Boolean = false,
     ): Boolean = currentUnavailable || candidateScore >= currentScore + switchScoreMargin
 
-    @Synchronized
-    fun preferredPlaybackMode(url: String): IptvPlaybackMode? = read()[url]
-        ?.preferredPlaybackMode
+    internal fun learnedMode(health: IptvRouteHealth?): IptvPlaybackMode? = health?.preferredPlaybackMode
         ?.let { value -> runCatching { IptvPlaybackMode.valueOf(value) }.getOrNull() }
+
+    // Keep the learned decoder for this exact path. A fresh, automatic live HLS
+    // session on current Android can use Media3's fragment buffer immediately.
+    internal fun initialLiveMode(
+        health: IptvRouteHealth?,
+        automaticHls: Boolean,
+        userChosePlayer: Boolean,
+        sdk: Int,
+        previousAttempt: IptvPlaybackMode? = null,
+    ): IptvPlaybackMode? {
+        if (userChosePlayer) return null
+        val learned = learnedMode(health)
+        if (!automaticHls || sdk < 26) return learned
+        return when {
+            previousAttempt == null -> learned ?: IptvPlaybackMode.MEDIA3
+            // If a learned mode already failed this pass, give the other engine a turn.
+            previousAttempt == IptvPlaybackMode.MEDIA3 -> IptvPlaybackMode.IJK
+            else -> IptvPlaybackMode.MEDIA3
+        }
+    }
+
+    @Synchronized
+    fun preferredPlaybackMode(url: String): IptvPlaybackMode? = learnedMode(read()[url])
 
     @Synchronized
     fun preferredPlaybackMode(
         routeUrl: String,
         transportId: String,
         networkScope: IptvNetworkScope? = null,
-    ): IptvPlaybackMode? = candidateHealth(read(), routeUrl, transportId, networkScope)
-        ?.preferredPlaybackMode
-        ?.let { value -> runCatching { IptvPlaybackMode.valueOf(value) }.getOrNull() }
+    ): IptvPlaybackMode? = learnedMode(candidateHealth(read(), routeUrl, transportId, networkScope))
 
     @Synchronized
     internal fun healthFor(url: String): IptvRouteHealth? = read()[url]
@@ -494,6 +558,13 @@ object IptvRouteHealthStore {
         write(trim(health))
     }
 
+    // Apply the same EWMA weight to each full minute of uninterrupted
+    // playback. Exit credits must not count an additional healthy window.
+    internal fun recoveredBufferRatio(previous: Double?, watchedMs: Long, continuousMs: Long): Double? =
+        if (previous != null && watchedMs >= 60_000L && continuousMs >= 60_000L) {
+            ewma(previous, 0.0)
+        } else previous
+
     @Synchronized
     fun markStableWatch(
         url: String,
@@ -509,9 +580,13 @@ object IptvRouteHealthStore {
         removeMigratedLegacyHealth(health, legacyKey)
         val sample = watchedMs.coerceAtMost(30 * 60 * 1000L)
         val recoveredQuickExits = (sample / (2 * 60 * 1000L)).toInt().coerceAtLeast(1)
-        val recoveredAfterBufferIssue = previous.lastBufferIssueMode == playbackMode?.name
+        // A working alternate decoder rehabilitates this route too. A picture
+        // followed by silence must never clear a recent stall.
+        val recoveredAfterBufferIssue = previous.lastBufferIssueAt > 0L &&
+            (previous.lastBufferIssueMode == playbackMode?.name || continuousHealthyMs >= 60_000L)
         health[url] = previous.copy(
             stableWatchMs = (previous.stableWatchMs + sample).coerceAtMost(maxLearnedWatchMs),
+            bufferRatioEwma = recoveredBufferRatio(previous.bufferRatioEwma, sample, continuousHealthyMs),
             quickExitCount = (previous.quickExitCount - recoveredQuickExits).coerceAtLeast(0),
             lastSuccessAt = maxOf(previous.lastSuccessAt, now),
             lastWatchAt = now,

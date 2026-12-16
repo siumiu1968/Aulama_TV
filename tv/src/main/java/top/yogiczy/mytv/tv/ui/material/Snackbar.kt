@@ -1,10 +1,13 @@
 package top.yogiczy.mytv.tv.ui.material
 
+import top.yogiczy.mytv.tv.ui.theme.tvPanel
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,10 +49,10 @@ fun SnackbarUI(
         AnimatedVisibility(
             visible,
             modifier = modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 28.dp),
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut(),
+                .align(Alignment.TopCenter)
+                .padding(top = 32.dp),
+            enter = fadeIn(tween(155)) + slideInVertically(tween(210)) { -it / 3 },
+            exit = fadeOut(tween(135)) + slideOutVertically(tween(155)) { -it / 4 },
         ) {
             SnackbarContent(
                 text = currentData.text,
@@ -79,9 +82,9 @@ private fun SnackbarContent(
 ) {
     val color = when (type) {
         SnackbarType.DEFAULT -> SnackbarColorData(
-            containerColors = MaterialTheme.colorScheme.inverseSurface,
-            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-            iconContainerColors = MaterialTheme.colorScheme.onSurfaceVariant,
+            containerColors = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            iconContainerColors = Color.Transparent,
         )
 
         SnackbarType.PRIMARY -> SnackbarColorData(
@@ -112,7 +115,8 @@ private fun SnackbarContent(
     Box(
         modifier = modifier
             .sizeIn(maxWidth = 556.dp)
-            .background(color.containerColors, MaterialTheme.shapes.medium)
+            .tvPanel(RoundedCornerShape(20.dp))
+            .background(color.containerColors)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Row(
@@ -127,7 +131,7 @@ private fun SnackbarContent(
                 loading = leadingLoading,
             )
 
-            Text(text, color = color.contentColor)
+            Text(text, color = color.contentColor, style = MaterialTheme.typography.titleSmall)
 
             SnackbarContentIcon(
                 showIcon = showTrailingIcon,
@@ -153,7 +157,7 @@ private fun SnackbarContentIcon(
         Box(
             modifier = modifier
                 .background(iconContainerColors, CircleShape)
-                .padding(8.dp),
+                .padding(2.dp),
         ) {
             if (loading) {
                 CircularProgressIndicator(

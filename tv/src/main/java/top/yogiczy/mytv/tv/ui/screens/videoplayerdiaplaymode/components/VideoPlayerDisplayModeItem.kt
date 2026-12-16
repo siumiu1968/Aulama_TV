@@ -1,5 +1,15 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayerdiaplaymode.components
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Alignment
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
+import top.yogiczy.mytv.tv.ui.theme.TvRowShape
+import top.yogiczy.mytv.tv.ui.theme.tvListColors
+import androidx.tv.material3.ListItemDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.tv.material3.Icon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -8,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ListItem
-import androidx.tv.material3.RadioButton
 import androidx.tv.material3.Text
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.VideoPlayerDisplayMode
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
@@ -27,14 +36,19 @@ fun VideoPlayerDisplayModeItem(
     val isSelected = isSelectedProvider()
 
     ListItem(
-        modifier = modifier
+        modifier = modifier.tvFocusLift()
             .ifElse(isSelected, Modifier.focusOnLaunchedSaveable())
             .handleKeyEvents(onSelect = onSelected),
-        selected = false,
-        onClick = {},
-        headlineContent = { Text(displayMode.label) },
-        trailingContent = {
-            RadioButton(selected = isSelected, onClick = {})
+        selected = isSelected,
+        shape = ListItemDefaults.shape(shape = TvRowShape),
+        colors = tvListColors(),
+        scale = ListItemDefaults.scale(focusedScale = 1f),
+        onClick = onSelected,
+        headlineContent = {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(displayMode.label)
+                if (isSelected) Icon(Icons.Default.Check, "已選擇", Modifier.align(Alignment.CenterEnd))
+            }
         },
     )
 }

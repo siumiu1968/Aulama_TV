@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.debounce
 import top.yogiczy.mytv.core.data.utils.Constants
+import top.yogiczy.mytv.tv.ui.utils.Configs
 
 @Stable
 class ScreenAutoClose internal constructor(
@@ -32,9 +33,12 @@ class ScreenAutoClose internal constructor(
 
 @Composable
 fun rememberScreenAutoCloseState(
-    @IntRange(from = 0) timeout: Long = Constants.UI_SCREEN_AUTO_CLOSE_DELAY,
+    @IntRange(from = 0) timeout: Long = Configs.uiScreenAutoCloseDelay.takeIf { it > 0 }
+        ?: Constants.UI_SCREEN_AUTO_CLOSE_DELAY,
     onTimeout: () -> Unit = {},
-) = remember { ScreenAutoClose(timeout = timeout, onTimeout = onTimeout) }.also {
-    LaunchedEffect(it) { it.observe() }
-    it.active()
+) = remember(timeout) { ScreenAutoClose(timeout = timeout, onTimeout = onTimeout) }.also {
+    LaunchedEffect(it) {
+        it.active()
+        it.observe()
+    }
 }

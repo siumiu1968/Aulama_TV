@@ -6,6 +6,17 @@ import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 
 class IptvRouteSessionPolicyTest {
     @Test
+    fun switchingBackToAutomaticReranksSourcesUnlessManuallyPinned() {
+        val policy = IptvRouteSessionPolicy()
+        assertEquals(2, policy.sourceOnTransportChange(2, automatic = false))
+        assertNull(policy.sourceOnTransportChange(2, automatic = true))
+        policy.selectManual(1)
+        assertEquals(1, policy.sourceOnTransportChange(2, automatic = true))
+        policy.beginSession(null)
+        assertNull(policy.sourceOnTransportChange(0, automatic = true))
+    }
+
+    @Test
     fun manualFirstRouteSurvivesLearnedThirdRouteAndBackgroundProbes() {
         val policy = IptvRouteSessionPolicy()
         policy.beginSession(0)

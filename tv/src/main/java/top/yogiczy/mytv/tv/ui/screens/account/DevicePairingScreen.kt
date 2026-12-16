@@ -1,9 +1,8 @@
 package top.yogiczy.mytv.tv.ui.screens.account
 
+import top.yogiczy.mytv.tv.ui.material.TvAction
 import android.os.SystemClock
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -26,12 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
@@ -87,10 +82,10 @@ internal fun DevicePairingScreen(
             Image(
                 painter = painterResource(R.drawable.aulama_id_logo),
                 contentDescription = "Aulama ID",
-                modifier = Modifier.width(240.dp),
+                modifier = Modifier.width(184.dp),
             )
             Text(
-                text = "用手機或網頁完成安全配對；唔登入亦可繼續睇電視。",
+                text = "登入後可同步收藏及設定",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
                 modifier = Modifier.padding(top = 6.dp),
@@ -100,6 +95,7 @@ internal fun DevicePairingScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
+                .padding(top = 64.dp)
                 .sizeIn(maxWidth = 780.dp),
         ) {
             when (val current = state) {
@@ -111,7 +107,7 @@ internal fun DevicePairingScreen(
 
                 AulamaAccountState.StartingPairing -> PairingLoading(
                     title = "正在建立配對碼",
-                    message = "請稍候，期間可以選擇以訪客使用。",
+                    message = "你亦可以用訪客模式收看。",
                     onGuest = ::closeAsGuest,
                 )
 
@@ -150,7 +146,7 @@ internal fun DevicePairingScreen(
 
                 AulamaAccountState.Expired -> PairingUnavailable(
                     title = "配對碼已過期",
-                    message = "請重新產生一個配對碼，舊碼已經無法使用。",
+                    message = "請重新取得配對碼。",
                     onRetry = accountManager::startPairing,
                     onGuest = ::closeAsGuest,
                 )
@@ -172,7 +168,7 @@ private fun PairingCodeContent(
     onGuest: () -> Unit,
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(38.dp),
+        horizontalArrangement = Arrangement.spacedBy(40.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Qrcode(
@@ -184,14 +180,14 @@ private fun PairingCodeContent(
             modifier = Modifier.width(450.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("掃描 QR code 完成登入", style = MaterialTheme.typography.headlineSmall)
+            Text("用手機掃描二維碼", style = MaterialTheme.typography.headlineSmall)
             Text(
                 text = "配對碼  ${state.userCode}",
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = "QR code 只包含一次性配對網址。手機或網頁會要求你登入並確認呢部電視。",
+                text = "登入 Aulama ID 後，確認配對呢部電視。",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
             )
@@ -199,7 +195,7 @@ private fun PairingCodeContent(
                 text = if (state.networkRetry) {
                     "網絡暫時中斷，系統會按原有間隔自動重試"
                 } else {
-                    "等待手機或網頁確認中"
+                    "等候確認"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 color = if (state.networkRetry) {
@@ -211,7 +207,7 @@ private fun PairingCodeContent(
             PairingRemainingTime(state.expiresAtMs)
             Spacer(Modifier.height(2.dp))
             PairingButton(
-                text = "取消並以訪客使用",
+                text = "以訪客使用",
                 onSelected = onGuest,
                 focusOnLaunch = true,
             )
@@ -319,24 +315,11 @@ private fun PairingButton(
     onSelected: () -> Unit,
     focusOnLaunch: Boolean = false,
 ) {
-    Button(
+    TvAction(
+        text = text,
         modifier = Modifier
             .then(if (focusOnLaunch) Modifier.focusOnLaunched(text) else Modifier)
-            .handleKeyEvents(onSelect = onSelected)
-            .pointerInput(onSelected) {
-                detectTapGestures(onTap = { onSelected() })
-            },
-        onClick = {},
-        shape = ButtonDefaults.shape(shape = RoundedCornerShape(12.dp)),
-        border = ButtonDefaults.border(
-            focusedBorder = androidx.tv.material3.Border(
-                BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-            )
-        ),
-        colors = ButtonDefaults.colors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-        ),
-    ) {
-        Text(text)
-    }
+            .handleKeyEvents(onSelect = onSelected),
+        onClick = onSelected,
+    )
 }

@@ -60,22 +60,30 @@ class UpdateViewModel : ViewModel() {
         channel: String,
         force: Boolean = false,
     ): Boolean {
-        if (_isChecking) return _isUpdateAvailable
+        if (_isChecking || _isUpdating) return false
         if (!force && lastCheckedChannel == channel) return _isUpdateAvailable
 
         try {
-            val releaseUrl = Constants.GIT_RELEASE_LATEST_URL[channel] ?: return false
+            val releaseUrl = Constants.GIT_RELEASE_LATEST_URL[channel]
+                ?: Constants.GIT_RELEASE_LATEST_URL.getValue("stable")
 
             _isChecking = true
             _checkError = null
-            _latestRelease = GitRepository().latestRelease(
+            val release = GitRepository().latestRelease(
                 url = releaseUrl,
                 includePrerelease = channel == "beta",
             )
+            if (release.downloadUrl != _latestRelease.downloadUrl || release.sha256 != _latestRelease.sha256) {
+                _updateDownloaded = false
+                _installerLaunched = false
+                _downloadFailed = false
+            }
+            _latestRelease = release
             lastCheckedChannel = channel
             log.d("線上版本: ${_latestRelease.version}")
             _isUpdateAvailable = _latestRelease.version.compareVersion(currentVersion) > 0
         } catch (ex: Exception) {
+            lastCheckedChannel = ""
             log.e("檢查更新失敗", ex)
             _checkError = ex.message ?: "檢查更新失敗"
             _isUpdateAvailable = false

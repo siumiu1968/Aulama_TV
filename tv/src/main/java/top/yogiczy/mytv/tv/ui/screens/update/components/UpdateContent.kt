@@ -1,8 +1,8 @@
 package top.yogiczy.mytv.tv.ui.screens.update.components
 
-import androidx.compose.foundation.BorderStroke
+import top.yogiczy.mytv.tv.ui.theme.tvPanel
+import top.yogiczy.mytv.tv.ui.material.TvAction
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,13 +11,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import top.yogiczy.mytv.tv.ui.material.TvLazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,10 +21,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.WideButton
 import top.yogiczy.mytv.core.data.entities.git.GitRelease
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
 import top.yogiczy.mytv.tv.ui.tooling.PreviewWithLayoutGrids
@@ -39,6 +33,7 @@ import top.yogiczy.mytv.tv.ui.utils.handleKeyEvents
 fun UpdateContent(
     modifier: Modifier = Modifier,
     onDismissRequest: () -> Unit = {},
+    canInstall: Boolean = true,
     releaseProvider: () -> GitRelease = { GitRelease() },
     isUpdateAvailableProvider: () -> Boolean = { false },
     isUpdatingProvider: () -> Boolean = { false },
@@ -59,59 +54,41 @@ fun UpdateContent(
         else -> "下載並安裝"
     }
     val updateStatus = when {
+        !canInstall -> "預覽版只供查看更新，無法安裝其他版本。"
         isUpdating -> "正在下載並驗證安裝包，完成後會開啟系統安裝畫面"
-        updateDownloaded -> "安裝包已驗證並保留；重試時唔需要再次下載"
-        downloadFailedProvider() -> "下載未完成的檔案已清理，可以安全重新嘗試"
-        else -> "下載後會保留一份已驗證安裝包，安裝成功即自動清理"
+        updateDownloaded -> "已驗證安裝檔，可以直接重試。"
+        downloadFailedProvider() -> "下載失敗，請重試。"
+        else -> "安裝完成後會自動刪除安裝檔。"
     }
 
-    val dialogShape = RoundedCornerShape(28.dp)
+    val dialogShape = RoundedCornerShape(26.dp)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f)),
+            .background(Color.Black.copy(alpha = 0.32f)),
     ) {
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .width(920.dp)
-                .heightIn(min = 430.dp, max = 610.dp)
-                .clip(dialogShape)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.98f))
-                .border(
-                    BorderStroke(1.dp, MaterialTheme.colorScheme.border.copy(alpha = 0.7f)),
-                    dialogShape,
-                )
+                .width(752.dp)
+                .heightIn(min = 360.dp, max = 472.dp)
+                .tvPanel(dialogShape)
                 .padding(32.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.SystemUpdateAlt,
-                        contentDescription = null,
-                        modifier = Modifier.size(34.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        if (isUpdateAvailableProvider()) "Android TV 新版本已準備好"
+                        if (isUpdateAvailableProvider()) "有新版本"
                         else "已是最新版本",
                         style = MaterialTheme.typography.headlineMedium,
                     )
                     Text(
-                        "GitHub Release · v${release.version}",
+                        "Aulama TV  ${release.version}",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyLarge,
                     )
@@ -125,10 +102,10 @@ fun UpdateContent(
                 }
             }
 
-            LazyColumn(
+            TvLazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 190.dp, max = 310.dp)
+                    .weight(1f)
                     .clip(RoundedCornerShape(18.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f))
                     .padding(horizontal = 22.dp, vertical = 18.dp),
@@ -154,34 +131,34 @@ fun UpdateContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.End),
             ) {
-                if (isUpdateAvailableProvider()) {
+                if (canInstall && isUpdateAvailableProvider()) {
                     val primaryAction = {
                         if (!isUpdating) onUpdateAndInstall()
                     }
-                    WideButton(
+                    TvAction(
                         modifier = Modifier
                             .width(260.dp)
                             .focusOnLaunched()
                             .handleKeyEvents(onSelect = primaryAction),
                         onClick = primaryAction,
-                        title = { Text(primaryActionLabel) },
+                        text = primaryActionLabel,
                     )
 
-                    WideButton(
+                    TvAction(
                         modifier = Modifier
                             .width(170.dp)
                             .handleKeyEvents(onSelect = onDismissRequest),
                         onClick = onDismissRequest,
-                        title = { Text("稍後處理") },
+                        text = "稍後處理",
                     )
                 } else {
-                    WideButton(
+                    TvAction(
                         modifier = Modifier
                             .width(190.dp)
                             .focusOnLaunched()
                             .handleKeyEvents(onSelect = onDismissRequest),
                         onClick = onDismissRequest,
-                        title = { Text("完成") },
+                        text = "完成",
                     )
                 }
             }

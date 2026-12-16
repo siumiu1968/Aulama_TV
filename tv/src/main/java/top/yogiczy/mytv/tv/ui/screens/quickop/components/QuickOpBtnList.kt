@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.tv.ui.screens.quickop.components
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyRow
@@ -46,10 +47,10 @@ fun QuickOpBtnList(
     }
 
     LazyRow(
-        modifier = modifier,
+        modifier = modifier.fillMaxWidth(),
         state = listState,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(start = childPadding.start, end = childPadding.end),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(start = childPadding.start, end = childPadding.end, top = 4.dp, bottom = 4.dp),
     ) {
         item {
             QuickOpBtn(

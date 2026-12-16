@@ -1,9 +1,16 @@
 package top.yogiczy.mytv.tv.ui.screens.classicchannel
 
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.animateContentSize
+import top.yogiczy.mytv.tv.ui.theme.tvReveal
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.layout.layout
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -16,9 +23,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,21 +34,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Icon
-import androidx.tv.material3.Text
 import top.yogiczy.mytv.core.data.entities.channel.Channel
 import top.yogiczy.mytv.core.data.entities.channel.ChannelGroup
 import top.yogiczy.mytv.core.data.entities.channel.ChannelGroupList
@@ -64,7 +66,7 @@ import top.yogiczy.mytv.tv.ui.screens.classicchannel.components.ClassicEpgItemLi
 import top.yogiczy.mytv.tv.ui.screens.components.rememberScreenAutoCloseState
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
-import top.yogiczy.mytv.tv.ui.theme.aulamaFrostedPanel
+import top.yogiczy.mytv.tv.ui.theme.tvPanel
 import top.yogiczy.mytv.tv.ui.tooling.PreviewWithLayoutGrids
 import kotlin.math.max
 
@@ -119,14 +121,21 @@ fun ClassicChannelScreen(
     var groupWidth by remember { mutableIntStateOf(0) }
     var channelListWidth by remember { mutableIntStateOf(0) }
     var epgListIsFocused by remember { mutableStateOf(false) }
+    val targetOffset = when {
+        !epgListVisible -> 0
+        epgListIsFocused -> -groupWidth - channelListWidth
+        else -> -groupWidth
+    }
     val offsetXPx by animateIntAsState(
-        targetValue = if (epgListVisible) if (epgListIsFocused) -groupWidth - channelListWidth else -groupWidth else 0,
-        animationSpec = tween(),
-        label = "",
+        targetValue = targetOffset,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = 260f),
+        label = "channel-guide",
     )
 
     ClassicChannelScreenWrapper(
-        modifier = modifier.offset { IntOffset(x = offsetXPx, y = 0) },
+        modifier = modifier,
+        offset = { offsetXPx },
+        targetOffset = targetOffset,
         onClose = onClose,
     ) {
         Row {
@@ -149,6 +158,7 @@ fun ClassicChannelScreen(
 
             ClassicChannelItemList(
                 modifier = Modifier
+                    .tvReveal(focusedChannelGroup.name, horizontal = true)
                     .onSizeChanged { channelListWidth = it.width }
                     .focusProperties {
                         exit = {
@@ -198,7 +208,7 @@ fun ClassicChannelScreen(
                     modifier = Modifier
                         .onFocusChanged { epgListIsFocused = it.hasFocus },
                     programmeListModifier = Modifier
-                        .width(if (epgListIsFocused) 340.dp else 268.dp),
+                        .width(346.dp),
                     epgProvider = { matchedEpgList },
                     epgProgrammeReserveListProvider = { matchedReserveList },
                     supportPlaybackProvider = { supportPlaybackProvider(focusedChannel) },
@@ -211,11 +221,7 @@ fun ClassicChannelScreen(
             Visible({ !epgListVisible }) {
                 ClassicPanelScreenShowEpgTip(
                     modifier = Modifier
-                        .aulamaFrostedPanel(
-                            shape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp),
-                            opacity = 0.8f,
-                        )
-                        .padding(horizontal = 8.dp)
+                        .padding(end = 12.dp)
                         .focusable(),
                     onTap = { epgListVisible = true },
                 )
@@ -223,7 +229,7 @@ fun ClassicChannelScreen(
         }
     }
 
-    ChannelScreenTopRight(
+    if (!epgListVisible) ChannelScreenTopRight(
         channelNumberProvider = {
             (channelGroupListProvider().channelIdx(currentChannelProvider()) + 1)
                 .toString()
@@ -231,18 +237,15 @@ fun ClassicChannelScreen(
         },
     )
 
-    Visible({ !epgListVisible }) {
+    AnimatedVisibility(!epgListVisible, enter = fadeIn(tween(180)), exit = fadeOut(tween(100))) {
         Box(Modifier.fillMaxSize()) {
             ChannelInfo(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .fillMaxWidth(0.44f)
-                    .padding(24.dp)
-                    .aulamaFrostedPanel(
-                        shape = RoundedCornerShape(18.dp),
-                        opacity = 0.82f,
-                    )
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .fillMaxWidth(if (showChannelLogoProvider()) 0.41f else 0.47f)
+                    .padding(end = 24.dp, bottom = 20.dp)
+                    .tvPanel()
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
                 channelProvider = currentChannelProvider,
                 channelUrlIdxProvider = currentChannelUrlIdxProvider,
                 recentEpgProgrammeProvider = {
@@ -260,36 +263,36 @@ fun ClassicChannelScreen(
 @Composable
 private fun ClassicChannelScreenWrapper(
     modifier: Modifier = Modifier,
+    offset: () -> Int,
+    targetOffset: Int,
     onClose: () -> Unit = {},
     content: @Composable () -> Unit = {},
 ) {
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        Color.Black.copy(alpha = 0.7f),
-                        Color.Black.copy(alpha = 0.38f),
-                        Color.Transparent,
-                    ),
-                ),
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                0f to Color(0x69021223), 0.23f to Color.Transparent,
+                1f to Color.Transparent
             )
+        )
             .pointerInput(Unit) { detectTapGestures(onTap = { onClose() }) }
+            .padding(horizontal = 24.dp, vertical = 20.dp),
     ) {
         Box(
             modifier = modifier
                 .pointerInput(Unit) { detectTapGestures(onTap = { }) }
-                .padding(start = 24.dp, top = 24.dp, bottom = 24.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.borderVariant.copy(alpha = 0.72f),
-                    RoundedCornerShape(22.dp),
-                ),
-        ) {
-            content()
-        }
+                .fillMaxHeight()
+                .tvPanel()
+                .animateContentSize(spring(dampingRatio = 1f, stiffness = 370f))
+                .layout { measurable, constraints ->
+                    val row = measurable.measure(constraints.copy(maxWidth = constraints.maxWidth - targetOffset))
+                    val width = (row.width + targetOffset).coerceIn(1, constraints.maxWidth)
+                    layout(width, row.height) {
+                        // Move the already measured row without remeasuring both TV lists per frame.
+                        row.placeRelative(offset(), 0)
+                    }
+                },
+        ) { content() }
     }
 }
 
@@ -308,14 +311,9 @@ private fun ClassicPanelScreenShowEpgTip(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = "查看節目指南",
             tint = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            text = "節\n目\n指\n南",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

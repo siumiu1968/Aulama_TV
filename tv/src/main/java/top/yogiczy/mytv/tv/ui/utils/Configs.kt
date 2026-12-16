@@ -22,6 +22,8 @@ object Configs {
         /** ==================== 應用 ==================== */
         /** 開機自啓 */
         APP_BOOT_LAUNCH,
+        APP_OPENING_SOUND,
+        APP_CONTROL_SOUNDS,
 
         /** 上一次最新版本 */
         APP_LAST_LATEST_VERSION,
@@ -166,6 +168,14 @@ object Configs {
     var appBootLaunch: Boolean
         get() = SP.getBoolean(KEY.APP_BOOT_LAUNCH.name, false)
         set(value) = SP.putBoolean(KEY.APP_BOOT_LAUNCH.name, value)
+
+    var appOpeningSound: Boolean
+        get() = SP.getBoolean(KEY.APP_OPENING_SOUND.name, true)
+        set(value) = SP.putBoolean(KEY.APP_OPENING_SOUND.name, value)
+
+    var appControlSounds: Boolean
+        get() = SP.getBoolean(KEY.APP_CONTROL_SOUNDS.name, true)
+        set(value) = SP.putBoolean(KEY.APP_CONTROL_SOUNDS.name, value)
 
     /** 上一次最新版本 */
     var appLastLatestVersion: String
@@ -347,7 +357,7 @@ object Configs {
     /** ==================== 界面 ==================== */
     /** 顯示節目進度 */
     var uiShowEpgProgrammeProgress: Boolean
-        get() = SP.getBoolean(KEY.UI_SHOW_EPG_PROGRAMME_PROGRESS.name, false)
+        get() = SP.getBoolean(KEY.UI_SHOW_EPG_PROGRAMME_PROGRESS.name, true)
         set(value) = SP.putBoolean(KEY.UI_SHOW_EPG_PROGRAMME_PROGRESS.name, value)
 
     /** 顯示常駐節目進度 */
@@ -357,7 +367,7 @@ object Configs {
 
     /** 顯示台標 */
     var uiShowChannelLogo: Boolean
-        get() = SP.getBoolean(KEY.UI_SHOW_CHANNEL_LOGO.name, false)
+        get() = SP.getBoolean(KEY.UI_SHOW_CHANNEL_LOGO.name, true)
         set(value) = SP.putBoolean(KEY.UI_SHOW_CHANNEL_LOGO.name, value)
 
     /** 使用經典選台界面 */
@@ -452,10 +462,19 @@ object Configs {
         MEDIA3("Media3 Player")
     }
 
-    /** 播放器類型 */
-    var videoPlayerType: VideoPlayerType
-        get() = VideoPlayerType.valueOf(SP.getString(KEY.VIDEO_PLAYER_TYPE.name, VideoPlayerType.IJK.name))
-        set(value) = SP.putString(KEY.VIDEO_PLAYER_TYPE.name, value.name)
+    // Empty preference means automatic. Keep existing IJK / MEDIA3 installs intact.
+    var playerChoice: VideoPlayerType?
+        get() {
+            val stored = SP.getString(KEY.VIDEO_PLAYER_TYPE.name, "")
+            return VideoPlayerType.values().firstOrNull { it.name == stored }
+        }
+        set(value) = SP.putString(KEY.VIDEO_PLAYER_TYPE.name, value?.name.orEmpty())
+
+    val hasUserPlayerChoice: Boolean
+        get() = playerChoice != null || videoPlayerForceSoftDecode
+
+    val videoPlayerType: VideoPlayerType
+        get() = playerChoice ?: VideoPlayerType.IJK
 
     enum class UiTimeShowMode(val value: Int) {
         /** 隱藏 */

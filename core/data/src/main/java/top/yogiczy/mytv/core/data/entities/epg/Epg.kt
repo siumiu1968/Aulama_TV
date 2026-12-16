@@ -57,7 +57,8 @@ data class Epg(
                     next = sortedProgrammeList.getOrNull(liveProgramIndex + 1)
                 )
             } else {
-                EpgProgrammeRecent()
+                // A real gap in the schedule must not hide the next known programme.
+                EpgProgrammeRecent(next = sortedProgrammeList.getOrNull(-liveProgramIndex - 1))
             }
         }
 

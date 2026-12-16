@@ -39,14 +39,16 @@ class EpgRepository(
     suspend fun getEpgList(
         filteredChannels: List<String> = emptyList(),
         @Suppress("UNUSED_PARAMETER") refreshTimeThreshold: Int,
-    ): EpgList {
+        onAvailable: ((EpgList) -> Unit)? = null,
+    ): EpgList = withContext(Dispatchers.IO) {
         val signature = EpgChannelMatcher.filterSignature(filteredChannels)
         val cache = EpgCache("$cachePrefix-$signature.json")
         val dayFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
             timeZone = TimeZone.getTimeZone(HONG_KONG_TIMEZONE)
         }
 
-        return try {
+        try {
+            var decoded: EpgList? = null
             val cachedJson = cache.load({ lastModified, cachedContent ->
                 val isDifferentGuideDay =
                     dayFormat.format(System.currentTimeMillis()) != dayFormat.format(lastModified)
@@ -54,14 +56,21 @@ class EpgRepository(
                     ?.takeIf(String::isNotBlank)
                     ?.let { runCatching { cacheJson.decodeFromString<EpgList>(it) }.getOrNull() }
 
-                cachedContent.isNullOrBlank() ||
-                    isDifferentGuideDay ||
-                    cached == null ||
-                    cached.filterSignature != signature
+                val valid = cached?.takeIf { it.filterSignature == signature }
+                if (isDifferentGuideDay && valid != null) {
+                    // Yesterday's download often covers today as well. Use it during refresh.
+                    onAvailable?.invoke(valid)
+                }
+                if (!isDifferentGuideDay) decoded = valid
+                isDifferentGuideDay || valid == null
             }) {
-                cacheJson.encodeToString(fetchAndParse(filteredChannels, signature))
+                val fresh = fetchAndParse(filteredChannels, signature, onAvailable)
+                decoded = fresh
+                cacheJson.encodeToString(fresh)
             }
-            cacheJson.decodeFromString(cachedJson)
+            decoded ?: cacheJson.decodeFromString<EpgList>(cachedJson)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             log.e("獲取節目單失敗", error)
             throw Exception("獲取節目單失敗，請檢查網絡連接", error)
@@ -77,6 +86,7 @@ class EpgRepository(
     private suspend fun fetchAndParse(
         filteredChannels: List<String>,
         signature: String,
+        onAvailable: ((EpgList) -> Unit)?,
     ): EpgList = withContext(Dispatchers.IO) {
         log.i("串流獲取節目單: ${source.url}")
         val response = OkHttp.client.newCall(Request.Builder().url(source.url).build()).await()
@@ -85,11 +95,11 @@ class EpgRepository(
             val body = it.body ?: error("節目單內容為空")
             val networkStream = BufferedInputStream(body.byteStream())
             val xmlStream: InputStream = if (source.url.substringBefore('?').endsWith(".gz")) {
-                GZIPInputStream(networkStream)
+                GZIPInputStream(networkStream, 64 * 1024)
             } else {
                 networkStream
             }
-            xmlStream.use { input -> parseFromXml(input, filteredChannels, signature) }
+            xmlStream.use { input -> parseFromXml(input, filteredChannels, signature, onAvailable) }
         }
     }
 
@@ -97,6 +107,7 @@ class EpgRepository(
         input: InputStream,
         filteredChannels: List<String>,
         signature: String,
+        onAvailable: ((EpgList) -> Unit)?,
     ): EpgList {
         val requestedGuideIds = filteredChannels
             .map(EpgChannelMatcher::preferredGuideId)
@@ -104,7 +115,11 @@ class EpgRepository(
         val includeAll = requestedGuideIds.isEmpty()
         val parser = Xml.newPullParser().apply {
             setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            setInput(input, null)
+            if (usesVerifiedChannelIds && !includeAll) {
+                setInput(GuideReader(input, requestedGuideIds.keys))
+            } else {
+                setInput(input, null)
+            }
         }
 
         data class SelectedChannel(
@@ -118,6 +133,20 @@ class EpgRepository(
         val programmes = linkedMapOf<String, MutableList<EpgProgramme>>()
         val seenProgrammeStarts = mutableMapOf<String, MutableSet<Long>>()
 
+        fun guideFor(sourceId: String): Epg {
+            val selected = selectedChannels.getValue(sourceId)
+            return Epg(
+                guideId = selected.guideId,
+                channel = selected.displayName,
+                aliases = selected.aliases,
+                programmeList = programmes[sourceId].orEmpty().sortedBy(EpgProgramme::startAt),
+            )
+        }
+
+        // The bundled feeds group programmes by channel. Publish a complete block
+        // for display while reading the rest. Only the final list goes to disk.
+        var previousBlock: String? = null
+        val published = mutableSetOf<String>()
         var channelId: String? = null
         var channelNames = mutableListOf<String>()
         var programmeChannelId: String? = null
@@ -127,8 +156,9 @@ class EpgRepository(
         var programmeDescription = ""
         var programmeCategory = ""
 
+        val whitespace = Regex("\\s+")
         fun readText(): String = runCatching {
-            parser.nextText().trim().replace(Regex("\\s+"), " ")
+            parser.nextText().trim().replace(whitespace, " ")
         }.getOrDefault("")
 
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
@@ -146,6 +176,13 @@ class EpgRepository(
                     "programme" -> {
                         programmeChannelId = parser.getAttributeValue(null, "channel")?.trim()
                             ?.takeIf(selectedChannels::containsKey)
+                        if (onAvailable != null && usesVerifiedChannelIds && !includeAll) {
+                            val previous = previousBlock
+                            if (previous != null && previous != programmeChannelId && published.add(previous)) {
+                                onAvailable(EpgList(value = listOf(guideFor(previous)), source = source.name))
+                            }
+                            previousBlock = programmeChannelId
+                        }
                         programmeStart = if (programmeChannelId != null) {
                             XmlTvTimeParser.parse(parser.getAttributeValue(null, "start"))
                         } else {
@@ -228,14 +265,7 @@ class EpgRepository(
             }
         }
 
-        val epgList = selectedChannels.map { (sourceId, selected) ->
-            Epg(
-                guideId = selected.guideId,
-                channel = selected.displayName,
-                aliases = selected.aliases,
-                programmeList = programmes[sourceId].orEmpty().sortedBy(EpgProgramme::startAt),
-            )
-        }.filter { it.programmeList.isNotEmpty() }
+        val epgList = selectedChannels.keys.map(::guideFor).filter { it.programmeList.isNotEmpty() }
 
         log.i("解析節目單完成，共${epgList.size}個頻道，${epgList.sumOf { it.programmeList.size }}個節目")
         return EpgList(
@@ -261,6 +291,9 @@ private class EpgCache(fileName: String) : FileCacheRepository(fileName) {
 
 /** XMLTV permits second, minute, hour, or date precision and an optional UTC offset. */
 internal object XmlTvTimeParser {
+    private val formats = object : ThreadLocal<MutableMap<String, SimpleDateFormat>>() {
+        override fun initialValue() = mutableMapOf<String, SimpleDateFormat>()
+    }
     private val valuePattern = Regex("^(\\d{8,14})(?:\\s*([+-]\\d{4}|Z))?")
 
     fun parse(value: String?): Long {
@@ -280,12 +313,12 @@ internal object XmlTvTimeParser {
             else -> "yyyyMMdd"
         }
         val offset = match.groupValues.getOrNull(2).orEmpty().replace("Z", "+0000")
-        val formatter = SimpleDateFormat(
-            if (offset.isBlank()) datePattern else "$datePattern Z",
-            Locale.ROOT,
-        ).apply {
-            isLenient = false
-            if (offset.isBlank()) timeZone = TimeZone.getTimeZone("Asia/Hong_Kong")
+        val pattern = if (offset.isBlank()) datePattern else "$datePattern Z"
+        val formatter = formats.get()!!.getOrPut(pattern) {
+            SimpleDateFormat(pattern, Locale.ROOT).apply {
+                isLenient = false
+                if (offset.isBlank()) timeZone = TimeZone.getTimeZone("Asia/Hong_Kong")
+            }
         }
         return runCatching {
             formatter.parse(if (offset.isBlank()) dateValue else "$dateValue $offset")?.time ?: 0L

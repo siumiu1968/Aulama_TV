@@ -25,6 +25,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistTracker
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
@@ -41,14 +43,23 @@ import kotlinx.coroutines.launch
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 import top.yogiczy.mytv.core.data.network.OkHttp
 import top.yogiczy.mytv.core.data.utils.Logger
 import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvStabilityProfile
 import top.yogiczy.mytv.tv.ui.utils.media3BufferTuning
+import top.yogiczy.mytv.tv.account.StrictAulamaHttpClient
+import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
 import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 import java.util.concurrent.TimeUnit
+
+// The relay cuts 2 s segments but publishes them in batches, sometimes ~12 s apart.
+// Start behind the edge of the existing window. Do not wait for a full window to fill.
+internal fun liveTargetForPlayback(relay: Boolean, explicitOffsetMs: Long?): Long? =
+    explicitOffsetMs ?: if (relay) 14_000L else null
 
 internal fun liveOffsetSeekPositionMs(
     currentPositionMs: Long,
@@ -66,11 +77,60 @@ internal fun updatedLiveOffsetAdjustmentAttempts(
     synchronized: Boolean,
 ): Int = if (synchronized) 0 else currentAttempts + 1
 
+// AudioTrack may report the same short interruption for several consecutive writes.
+// Count distinct episodes, while allowing sustained starvation to trigger recovery.
+internal class AudioUnderrunWindow {
+    private val samples = ArrayDeque<Long>()
+    fun clear() = samples.clear()
+    fun record(nowMs: Long): Int {
+        while (samples.isNotEmpty() && nowMs - samples.first() > 15_000L) samples.removeFirst()
+        if (samples.isNotEmpty() && nowMs - samples.last() < 1_000L) return 0
+        samples.addLast(nowMs)
+        return samples.size
+    }
+}
+
+// Media3 may render a poster frame many seconds before the clock starts.
+// Count a real start once per prepare, irrespective of callback order.
+internal class LiveVideoStart {
+    private var picture = false
+    private var started = false
+    private var expiredSamples = 0
+    private var recoveredWindow = false
+
+    // A sliding live playlist can evict the stalled position before ExoPlayer
+    // reports BEHIND_LIVE_WINDOW. Ignore a single playlist timestamp correction
+    // and never discard buffered video. Keep the regular error retry in reserve.
+    fun recoverExpiredPosition(eligible: Boolean, positionMs: Long, bufferedMs: Long): Boolean {
+        if (!started || recoveredWindow) return false
+        if (!eligible || positionMs !in -86_400_000L..-500L || bufferedMs !in 0L..500L) {
+            expiredSamples = 0
+            return false
+        }
+        if (++expiredSamples < 2) return false
+        recoveredWindow = true
+        return true
+    }
+
+    // A stuck playlist has already exhausted the relay grace period. Seeking
+    // its default position would replay the old tail before trying a backup.
+    fun switchStuckRelay(relay: Boolean, stuck: Boolean, backup: () -> Boolean): Boolean =
+        started && relay && stuck && backup()
+
+    fun update(rendered: Boolean, playing: Boolean): Boolean {
+        picture = picture || rendered
+        if (started || !picture || !playing) return false
+        started = true
+        return true
+    }
+}
+
 @OptIn(UnstableApi::class)
 class Media3VideoPlayer(
     private val context: Context,
     private val coroutineScope: CoroutineScope,
     private val stabilityProfile: IptvStabilityProfile = IptvStabilityProfile.FAST_START,
+    private val hasReadyStallBackup: () -> Boolean = { false },
 ) : VideoPlayer(coroutineScope) {
     private val log = Logger.create(javaClass.simpleName)
     private var liveOffsetTargetMs: Long? = null
@@ -139,14 +199,15 @@ class Media3VideoPlayer(
             }
     }
 
-    private val mediaHttpClient by lazy {
-        OkHttp.client.newBuilder()
-            .cookieJar(mediaCookieJar)
+    private val mediaHttpClient by lazy { playbackClient(OkHttp.client.newBuilder()) }
+    private val relayHttpClient by lazy { playbackClient(StrictAulamaHttpClient.relayBuilder()) }
+
+    private fun playbackClient(builder: OkHttpClient.Builder): OkHttpClient =
+        builder.cookieJar(mediaCookieJar)
             .connectTimeout(Configs.videoPlayerLoadTimeout, TimeUnit.MILLISECONDS)
             .readTimeout(Configs.videoPlayerLoadTimeout, TimeUnit.MILLISECONDS)
             .writeTimeout(Configs.videoPlayerLoadTimeout, TimeUnit.MILLISECONDS)
             .build()
-    }
 
     private val videoPlayer by lazy {
         val renderersFactory = object : DefaultRenderersFactory(context) {
@@ -178,17 +239,23 @@ class Media3VideoPlayer(
             .build()
             .apply { playWhenReady = false }
     }
-    private fun dataSourceFactory(route: ChannelRoute) =
-        DefaultDataSource.Factory(
+    private fun dataSourceFactory(route: ChannelRoute): DefaultDataSource.Factory {
+        val requestHeaders = route.aulamaRequestHeaders()
+        val isRelay = route.relayHls || AulamaPlaybackAuthorization.headersFor(route.url).isNotEmpty() || route.url.toHttpUrlOrNull()?.let {
+            it.isHttps && it.host == "aulama.org" && it.port == 443 &&
+                it.encodedPath == "/hermes-api/iptv/hls"
+        } == true
+        val client = if (isRelay) relayHttpClient else mediaHttpClient
+        return DefaultDataSource.Factory(
             context,
-            OkHttpDataSource.Factory(mediaHttpClient).apply {
+            OkHttpDataSource.Factory(client).apply {
                 setUserAgent(Configs.videoPlayerUserAgent)
-                val requestHeaders = route.aulamaRequestHeaders()
                 if (requestHeaders.isNotEmpty()) {
                     setDefaultRequestProperties(requestHeaders)
                 }
             },
         )
+    }
 
     private val contentTypeAttempts = mutableMapOf<Int, Boolean>()
     private val resilientExtractorsFactory = DefaultExtractorsFactory()
@@ -199,7 +266,7 @@ class Media3VideoPlayer(
     private var updatePositionJob: Job? = null
     private var playbackHealthJob: Job? = null
     private var playbackHealthReported = false
-    private val recentAudioUnderruns = ArrayDeque<Long>()
+    private val recentAudioUnderruns = AudioUnderrunWindow()
     private var recoverableErrorRetries = 0
     private var currentRoute: ChannelRoute? = null
     private var currentSurfaceView: SurfaceView? = null
@@ -236,7 +303,7 @@ class Media3VideoPlayer(
         val mediaItem = MediaItem.Builder()
             .setUri(uri)
             .apply {
-                liveOffsetTargetMs?.let { targetOffsetMs ->
+                liveTargetForPlayback(route.relayHls, liveOffsetTargetMs)?.let { targetOffsetMs ->
                     setLiveConfiguration(
                         MediaItem.LiveConfiguration.Builder()
                             .setTargetOffsetMs(targetOffsetMs)
@@ -253,7 +320,15 @@ class Media3VideoPlayer(
 
         return when (val type = contentType ?: Util.inferContentType(uri)) {
             C.CONTENT_TYPE_HLS -> {
-                HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+                val factory = HlsMediaSource.Factory(dataSourceFactory)
+                if (route.relayHls) {
+                    // Default 3.5 target durations can expire between two normal batches.
+                    // The independent 12 s playback-stall watchdog remains active.
+                    factory.setPlaylistTrackerFactory { data, errors, parsers, cmcd ->
+                        DefaultHlsPlaylistTracker(data, errors, parsers, cmcd, 7.5)
+                    }
+                }
+                factory.createMediaSource(mediaItem)
             }
 
             C.CONTENT_TYPE_RTSP -> {
@@ -276,14 +351,17 @@ class Media3VideoPlayer(
         }
     }
 
+    private var liveStart = LiveVideoStart()
+
     private fun prepareInternal(route: ChannelRoute, contentType: Int? = null) {
+        liveStart = LiveVideoStart()
         playbackHealthJob?.cancel()
         playbackHealthReported = false
         recentAudioUnderruns.clear()
         liveOffsetAdjustmentAttempts = 0
         currentRoute = route
         val uri = Uri.parse(route.url.let { if (it.endsWith("?")) "${it}t" else it })
-        val resolvedContentType = contentType ?: if (isLikelyHlsStreamUrl(route.url)) {
+        val resolvedContentType = contentType ?: if (route.relayHls || isLikelyHlsStreamUrl(route.url)) {
             C.CONTENT_TYPE_HLS
         } else {
             Util.inferContentType(uri)
@@ -318,6 +396,15 @@ class Media3VideoPlayer(
         override fun onPlayerError(ex: androidx.media3.common.PlaybackException) {
             log.e("onPlayerError", ex)
 
+            if (liveStart.switchStuckRelay(
+                    relay = currentRoute?.relayHls == true,
+                    stuck = ex.cause is HlsPlaylistTracker.PlaylistStuckException,
+                    backup = hasReadyStallBackup,
+                )
+            ) {
+                triggerPlaybackDegraded("long-rebuffer")
+                return
+            }
             when (ex.errorCode) {
                 androidx.media3.common.PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW,
                 androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
@@ -340,7 +427,9 @@ class Media3VideoPlayer(
                             currentRoute?.let { route -> prepareInternal(route, C.CONTENT_TYPE_HLS) }
                         } else if (contentTypeAttempts[C.CONTENT_TYPE_OTHER] != true) {
                             currentRoute?.let { route -> prepareInternal(route, C.CONTENT_TYPE_OTHER) }
-                        } else if (contentTypeAttempts[C.CONTENT_TYPE_RTSP] != true) {
+                        } else if (it.scheme.equals("rtsp", ignoreCase = true) &&
+                            contentTypeAttempts[C.CONTENT_TYPE_RTSP] != true
+                        ) {
                             currentRoute?.let { route -> prepareInternal(route, C.CONTENT_TYPE_RTSP) }
                         } else {
                             val type = Util.inferContentType(it)
@@ -369,9 +458,19 @@ class Media3VideoPlayer(
                 }
 
                 updatePositionJob?.cancel()
+                val attempt = liveStart
+                val isReplay = currentRoute?.url?.contains("playseek=", ignoreCase = true) == true
                 updatePositionJob = coroutineScope.launch {
-
-                    while (true) {
+                    while (attempt === liveStart) {
+                        val stalledLive = videoPlayer.playbackState == Player.STATE_BUFFERING &&
+                            videoPlayer.playWhenReady && videoPlayer.isCurrentMediaItemLive &&
+                            liveOffsetTargetMs == null && !isReplay && !videoPlayer.isPlayingAd
+                        if (attempt.recoverExpiredPosition(
+                                stalledLive, videoPlayer.currentPosition, videoPlayer.totalBufferedDuration,
+                            )
+                        ) {
+                            videoPlayer.seekToDefaultPosition()
+                        }
                         val livePosition =
                             System.currentTimeMillis() - videoPlayer.currentLiveOffset
 
@@ -390,11 +489,18 @@ class Media3VideoPlayer(
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             triggerIsPlayingChanged(isPlaying)
+            checkStart(rendered = false)
         }
 
         override fun onRenderedFirstFrame() {
-            triggerFirstFrame()
-            startPlaybackHealthMonitor()
+            checkStart(rendered = true)
+        }
+
+        private fun checkStart(rendered: Boolean) {
+            if (liveStart.update(rendered, videoPlayer.isPlaying)) {
+                triggerFirstFrame()
+                startPlaybackHealthMonitor()
+            }
         }
     }
 
@@ -507,15 +613,14 @@ class Media3VideoPlayer(
                 !videoPlayer.isPlaying ||
                 videoPlayer.playbackState != Player.STATE_READY
             ) return
-            val now = System.currentTimeMillis()
-            recentAudioUnderruns.removeAll { now - it > AUDIO_UNDERRUN_WINDOW_MS }
-            recentAudioUnderruns += now
+            val count = recentAudioUnderruns.record(eventTime.realtimeMs)
+            if (count == 0) return
             log.w(
                 "Audio underrun: bufferSize=$bufferSize, bufferSizeMs=$bufferSizeMs, " +
                     "elapsedSinceLastFeedMs=$elapsedSinceLastFeedMs, " +
-                    "samples=${recentAudioUnderruns.size}",
+                    "samples=$count",
             )
-            if (recentAudioUnderruns.size >= AUDIO_UNDERRUN_LIMIT) {
+            if (count >= AUDIO_UNDERRUN_LIMIT) {
                 playbackHealthReported = true
                 triggerPlaybackDegraded("audio-underrun")
             }
@@ -631,7 +736,6 @@ class Media3VideoPlayer(
         private const val MAX_LIVE_OFFSET_ADJUSTMENT_ATTEMPTS = 4
         private const val MAX_RECOVERABLE_ERROR_RETRIES = 1
         private const val AUDIO_UNDERRUN_LIMIT = 3
-        private const val AUDIO_UNDERRUN_WINDOW_MS = 15_000L
         internal fun requiresTvbHlsSession(route: ChannelRoute): Boolean =
             isTvbHlsSessionUrl(route.url)
     }

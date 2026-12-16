@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import top.yogiczy.mytv.tv.ui.material.TvLazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -57,10 +57,10 @@ fun ChannelItemGroupList(
             .collect { _ -> onUserAction() }
     }
 
-    LazyColumn(
+    TvLazyColumn(
         modifier = modifier,
         state = groupListState,
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = childPadding.bottom),
     ) {
         itemsIndexed(
@@ -71,9 +71,9 @@ fun ChannelItemGroupList(
                 modifier = Modifier.padding(start = childPadding.start),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(channelGroup.name, style = MaterialTheme.typography.labelMedium)
+                Text(channelGroup.name, style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "${channelGroup.channelList.size}個頻道",
+                    "${channelGroup.channelList.size} 台",
                     style = MaterialTheme.typography.labelMedium,
                     color = LocalContentColor.current.copy(0.8f),
                 )

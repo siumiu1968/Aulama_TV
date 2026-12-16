@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.tv.ui.screens.epgreverse
 
+import top.yogiczy.mytv.tv.ui.material.TvAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.runtime.Composable
+import top.yogiczy.mytv.core.data.utils.Constants
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,7 +19,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.WideButton
 import kotlinx.coroutines.delay
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgrammeReserve
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgrammeReserveList
@@ -77,7 +78,7 @@ private fun EpgReverseScreenContent(
     onIgnoreReserve: () -> Unit = {},
     onConfirmReserve: () -> Unit = {},
 ) {
-    rememberScreenAutoCloseState(onTimeout = onIgnoreReserve)
+    rememberScreenAutoCloseState(timeout = Constants.UI_SCREEN_AUTO_CLOSE_DELAY, onTimeout = onIgnoreReserve)
     val activeProgrammeReserve = activeProgrammeReserveProvider()
 
     Drawer(
@@ -104,21 +105,19 @@ private fun EpgReverseScreenContent(
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                WideButton(
+                TvAction(
                     modifier = Modifier
                         .focusOnLaunched()
                         .handleKeyEvents(onSelect = onConfirmReserve),
-                    onClick = {},
-                ) {
-                    Text("立即前往")
-                }
+                    onClick = onConfirmReserve,
+                    text = "立即前往",
+                )
 
-                WideButton(
+                TvAction(
                     modifier = Modifier.handleKeyEvents(onSelect = onIgnoreReserve),
-                    onClick = {},
-                ) {
-                    Text("忽略")
-                }
+                    onClick = onIgnoreReserve,
+                    text = "忽略",
+                )
             }
         }
     }

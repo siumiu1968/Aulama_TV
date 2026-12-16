@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.tv.ui.screens.channelurl.components
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Box
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,7 +23,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -61,7 +61,7 @@ fun PlaybackTransportItemList(
     val selectedId = selectedIdProvider()
     val selectedOption = playbackTransportOptions.firstOrNull { it.id == selectedId }
         ?: playbackTransportOptions.first()
-    val optionShape = RoundedCornerShape(6.dp)
+    val optionShape = RoundedCornerShape(50)
 
     Column(
         modifier = modifier.padding(horizontal = 4.dp),
@@ -82,7 +82,7 @@ fun PlaybackTransportItemList(
                 Surface(
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .height(48.dp).tvFocusLift(shape = optionShape)
                         .focusRequester(focusRequester)
                         .focusProperties {
                             sourceEntryFocusRequester?.let { down = it }
@@ -98,49 +98,30 @@ fun PlaybackTransportItemList(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        focusedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        focusedContentColor = MaterialTheme.colorScheme.secondary,
+                        focusedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .18f),
+                        focusedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         pressedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        pressedContentColor = MaterialTheme.colorScheme.secondary,
+                        pressedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ),
-                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
                     shape = ClickableSurfaceDefaults.shape(optionShape),
-                    border = ClickableSurfaceDefaults.border(
-                        border = if (selected) {
-                            Border(
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.68f),
-                                ),
-                                shape = optionShape,
-                            )
-                        } else {
-                            Border.None
-                        },
-                        focusedBorder = Border(
-                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                            shape = optionShape,
-                        ),
-                    ),
                     onClick = {
                         onUserAction()
                         onSelected(option.id)
                     },
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
                     ) {
                         if (selected) {
                             Icon(
                                 imageVector = Icons.Default.Check,
                                 contentDescription = null,
                                 modifier = Modifier
-                                    .padding(end = 3.dp)
-                                    .size(15.dp),
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(11.dp),
                             )
                         }
                         Text(

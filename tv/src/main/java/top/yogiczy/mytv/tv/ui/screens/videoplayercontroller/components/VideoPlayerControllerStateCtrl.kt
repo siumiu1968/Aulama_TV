@@ -47,7 +47,7 @@ fun VideoPlayerControllerStateCtrl(
         } else {
             Icon(
                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = null,
+                contentDescription = if (isPlaying) "暫停" else "播放",
             )
         }
     }

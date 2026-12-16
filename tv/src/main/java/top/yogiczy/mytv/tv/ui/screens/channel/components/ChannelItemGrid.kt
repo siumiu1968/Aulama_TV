@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import top.yogiczy.mytv.tv.ui.material.TvLazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
@@ -73,18 +73,18 @@ fun ChannelItemGrid(
             modifier = Modifier.padding(start = childPadding.start),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(text = title, style = MaterialTheme.typography.labelMedium)
+            Text(text = title, style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "${channelList.size}個頻道",
+                text = "${channelList.size} 台",
                 style = MaterialTheme.typography.labelMedium,
                 color = LocalContentColor.current.copy(alpha = 0.8f),
             )
         }
 
-        LazyVerticalGrid(
+        TvLazyVerticalGrid(
             state = listState,
             columns = GridCells.Fixed(gridSize),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(
                 top = 6.dp,

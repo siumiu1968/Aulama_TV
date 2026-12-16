@@ -1,6 +1,9 @@
 package top.yogiczy.mytv.tv.ui.screens.channel.components
 
-import androidx.compose.foundation.BorderStroke
+import androidx.tv.material3.Border
+import top.yogiczy.mytv.tv.ui.theme.TvRowShape
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
+import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
@@ -12,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +29,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
@@ -57,7 +58,7 @@ fun ChannelItem(
 
     var isFocused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
-    val itemShape = RoundedCornerShape(14.dp)
+    val itemShape = TvRowShape
 
     LaunchedEffect(Unit) {
         if (initialFocused) {
@@ -67,29 +68,24 @@ fun ChannelItem(
     }
 
     Card(
-        onClick = {},
-        modifier = modifier
-            .width(124.dp)
+        onClick = onChannelSelected,
+        modifier = modifier.tvFocusLift()
+            .width(144.dp)
             .focusRequester(focusRequester)
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .handleKeyEvents(
                 onSelect = onChannelSelected,
                 onLongSelect = onChannelFavoriteToggle,
             ),
+        border = CardDefaults.border(focusedBorder = Border.None, pressedBorder = Border.None),
         colors = CardDefaults.colors(
-            containerColor = MaterialTheme.colors.surfaceContainerHigh.copy(alpha = 0.9f),
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            focusedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            focusedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .18f),
             focusedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         ),
         shape = CardDefaults.shape(shape = itemShape),
-        scale = CardDefaults.scale(focusedScale = 1.055f),
-        border = CardDefaults.border(
-            focusedBorder = Border(
-                border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                shape = itemShape,
-            ),
-        ),
+        scale = CardDefaults.scale(focusedScale = 1f),
     ) {
         Column {
             if (showChannelLogoProvider()) {
@@ -97,11 +93,11 @@ fun ChannelItem(
                     modifier = Modifier
                         .background(
                             if (isFocused) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.08f)
-                            else MaterialTheme.colors.surfaceContainerHighest.copy(alpha = 0.72f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .25f)
                         )
-                        .height(50.dp)
+                        .height(54.dp)
                         .fillMaxWidth()
-                        .padding(8.dp),
+                        .padding(5.dp),
                 ) {
                     ChannelItemLogo(
                         modifier = Modifier.align(Alignment.Center),
@@ -111,7 +107,7 @@ fun ChannelItem(
                 }
             }
 
-            Box(modifier = Modifier.height(53.dp)) {
+            Box(modifier = Modifier.height(64.dp)) {
                 ChannelItemContent(
                     channelProvider = channelProvider,
                     recentEpgProgrammeProvider = recentEpgProgrammeProvider,
@@ -143,7 +139,7 @@ private fun ChannelItemContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.SpaceAround,
     ) {
         Row(
@@ -152,21 +148,21 @@ private fun ChannelItemContent(
         ) {
             Text(
                 "${channel.id}",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
                 modifier = Modifier.alpha(0.8f).padding(end = 6.dp),
             )
 
             Text(
                 channel.name,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
             )
 
         }
         Text(
-            recentEpgProgramme?.now?.title ?: "",
-            style = MaterialTheme.typography.labelSmall,
+            recentEpgProgramme?.now?.takeUnless { it == EpgProgramme.EMPTY }?.title ?: "",
+            style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
             modifier = Modifier
                 .alpha(0.8f)
@@ -186,14 +182,14 @@ private fun ChannelItemProgress(
     val showEpgProgrammeProgress = showEpgProgrammeProgressProvider()
     val isFocused = isFocusedProvider()
 
-    recentEpgProgramme?.now?.let { nowProgramme ->
+    recentEpgProgramme?.now?.takeUnless { it == EpgProgramme.EMPTY }?.let { nowProgramme ->
         if (showEpgProgrammeProgress) {
             Box(
                 modifier = modifier
                     .fillMaxWidth(nowProgramme.progress())
                     .height(2.dp)
                     .background(
-                        MaterialTheme.colorScheme.primary
+                        if (isFocused) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
                     ),
             )
         }

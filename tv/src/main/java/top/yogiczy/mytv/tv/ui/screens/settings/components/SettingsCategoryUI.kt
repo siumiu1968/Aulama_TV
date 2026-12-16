@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.Switch
 import top.yogiczy.mytv.core.data.utils.Constants
 import top.yogiczy.mytv.core.util.utils.humanizeMs
 import top.yogiczy.mytv.tv.ui.material.LocalPopupManager
@@ -28,9 +27,9 @@ fun SettingsCategoryUI(
             SettingsListItem(
                 modifier = Modifier.focusRequester(it),
                 headlineContent = "節目進度",
-                supportingContent = "在頻道項底部顯示當前節目進度條",
+                supportingContent = "在台名下方顯示節目進度",
                 trailingContent = {
-                    Switch(settingsViewModel.uiShowEpgProgrammeProgress, null)
+                    SettingsSwitch(settingsViewModel.uiShowEpgProgrammeProgress)
                 },
                 onSelected = {
                     settingsViewModel.uiShowEpgProgrammeProgress =
@@ -41,9 +40,9 @@ fun SettingsCategoryUI(
 
         item {
             SettingsListItem(
-                headlineContent = "台標顯示",
+                headlineContent = "顯示台徽",
                 trailingContent = {
-                    Switch(settingsViewModel.uiShowChannelLogo, null)
+                    SettingsSwitch(settingsViewModel.uiShowChannelLogo)
                 },
                 onSelected = {
                     settingsViewModel.uiShowChannelLogo = !settingsViewModel.uiShowChannelLogo
@@ -53,10 +52,10 @@ fun SettingsCategoryUI(
 
         item {
             SettingsListItem(
-                headlineContent = "經典選台界面",
-                supportingContent = "將選台界面替換為經典三段式結構",
+                headlineContent = "經典選台選單",
+                supportingContent = "並排顯示分類、頻道和節目表",
                 trailingContent = {
-                    Switch(settingsViewModel.uiUseClassicPanelScreen, null)
+                    SettingsSwitch(settingsViewModel.uiUseClassicPanelScreen)
                 },
                 onSelected = {
                     settingsViewModel.uiUseClassicPanelScreen =
@@ -73,14 +72,14 @@ fun SettingsCategoryUI(
                 supportingContent = when (settingsViewModel.uiTimeShowMode) {
                     Configs.UiTimeShowMode.HIDDEN -> "不顯示時間"
                     Configs.UiTimeShowMode.ALWAYS -> "總是顯示時間"
-                    Configs.UiTimeShowMode.EVERY_HOUR -> "整點前後${timeShowRangeSeconds}s顯示時間"
-                    Configs.UiTimeShowMode.HALF_HOUR -> "半點前後${timeShowRangeSeconds}s顯示時間"
+                    Configs.UiTimeShowMode.EVERY_HOUR -> "整點前後 ${timeShowRangeSeconds} 秒顯示時間"
+                    Configs.UiTimeShowMode.HALF_HOUR -> "每半小時前後 ${timeShowRangeSeconds} 秒顯示時間"
                 },
                 trailingContent = when (settingsViewModel.uiTimeShowMode) {
                     Configs.UiTimeShowMode.HIDDEN -> "隱藏"
                     Configs.UiTimeShowMode.ALWAYS -> "常顯"
                     Configs.UiTimeShowMode.EVERY_HOUR -> "整點"
-                    Configs.UiTimeShowMode.HALF_HOUR -> "半點"
+                    Configs.UiTimeShowMode.HALF_HOUR -> "每半小時"
                 },
                 onSelected = {
                     settingsViewModel.uiTimeShowMode =
@@ -98,8 +97,8 @@ fun SettingsCategoryUI(
 
             SettingsListItem(
                 modifier = Modifier.focusRequester(focusRequester),
-                headlineContent = "超時自動關閉界面",
-                supportingContent = "影響選台界面，快捷操作等界面",
+                headlineContent = "自動收起選單",
+                supportingContent = "適用於選台和快捷操作選單",
                 trailingContent = settingsViewModel.uiScreenAutoCloseDelay.humanizeMs(),
                 onSelected = {
                     popupManager.push(focusRequester, true)
@@ -111,7 +110,7 @@ fun SettingsCategoryUI(
             SelectDialog(
                 visibleProvider = { visible },
                 onDismissRequest = { visible = false },
-                title = "超時自動關閉界面",
+                title = "自動收起選單",
                 currentDataProvider = { settingsViewModel.uiScreenAutoCloseDelay },
                 dataListProvider = { listOf(5, 10, 15, 20, 25, 30).map { it.toLong() * 1000 } },
                 dataText = { it.humanizeMs() },
@@ -129,7 +128,7 @@ fun SettingsCategoryUI(
 
             SettingsListItem(
                 modifier = Modifier.focusRequester(focusRequester),
-                headlineContent = "界面整體縮放比例",
+                headlineContent = "介面大小",
                 trailingContent = when (settingsViewModel.uiDensityScaleRatio) {
                     0f -> "自適應"
                     else -> "×${DecimalFormat("#.#").format(settingsViewModel.uiDensityScaleRatio)}"
@@ -144,7 +143,7 @@ fun SettingsCategoryUI(
             SelectDialog(
                 visibleProvider = { visible },
                 onDismissRequest = { visible = false },
-                title = "界面整體縮放比例",
+                title = "介面大小",
                 currentDataProvider = { settingsViewModel.uiDensityScaleRatio },
                 dataListProvider = { listOf(0f) + (5..20).map { it * 0.1f } },
                 dataText = {
@@ -167,7 +166,7 @@ fun SettingsCategoryUI(
 
             SettingsListItem(
                 modifier = Modifier.focusRequester(focusRequester),
-                headlineContent = "界面字體縮放比例",
+                headlineContent = "字體大小",
                 trailingContent = "×${DecimalFormat("#.#").format(settingsViewModel.uiFontScaleRatio)}",
                 onSelected = {
                     popupManager.push(focusRequester, true)
@@ -179,7 +178,7 @@ fun SettingsCategoryUI(
             SelectDialog(
                 visibleProvider = { visible },
                 onDismissRequest = { visible = false },
-                title = "界面字體縮放比例",
+                title = "字體大小",
                 currentDataProvider = { settingsViewModel.uiFontScaleRatio },
                 dataListProvider = { (5..20).map { it * 0.1f } },
                 dataText = { "×${DecimalFormat("#.#").format(it)}" },
@@ -193,9 +192,9 @@ fun SettingsCategoryUI(
         item {
             SettingsListItem(
                 headlineContent = "焦點優化",
-                supportingContent = "關閉後可解決觸摸設備在部分場景下閃退",
+                supportingContent = "觸控操作不穩定時可關閉",
                 trailingContent = {
-                    Switch(settingsViewModel.uiFocusOptimize, null)
+                    SettingsSwitch(settingsViewModel.uiFocusOptimize)
                 },
                 onSelected = {
                     settingsViewModel.uiFocusOptimize = !settingsViewModel.uiFocusOptimize

@@ -1,8 +1,9 @@
 package top.yogiczy.mytv.tv.ui.screens.epg.components
 
+import top.yogiczy.mytv.tv.ui.theme.tvReveal
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.LazyColumn
+import top.yogiczy.mytv.tv.ui.material.TvLazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
@@ -14,7 +15,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.delay
 import top.yogiczy.mytv.core.data.entities.channel.Channel
 import top.yogiczy.mytv.core.data.entities.epg.Epg
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme
@@ -47,26 +47,16 @@ fun EpgProgrammeItemList(
     val listState = androidx.compose.runtime.remember(epgProgrammeList) {
         LazyListState(initialProgrammeIndex)
     }
-    LaunchedEffect(listState, liveProgrammeIndex) {
-        if (liveProgrammeIndex >= 0) {
-            delay(120)
-            listState.scrollToItem(initialProgrammeIndex)
-        }
-    }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { _ -> onUserAction() }
     }
 
-    LazyColumn(
-        modifier = modifier,
-        // FIXME 閃退
-        // .focusRestorer {
-        //     itemFocusRequesterList[max(0, epgProgrammeList.indexOfFirst { it.isLive() })]
-        // },
+    TvLazyColumn(
+        modifier = modifier.tvReveal(listState),
         state = listState,
-        contentPadding = PaddingValues(vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         itemsIndexed(

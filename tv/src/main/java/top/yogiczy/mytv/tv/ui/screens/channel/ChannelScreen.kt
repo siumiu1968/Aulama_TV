@@ -1,7 +1,7 @@
 package top.yogiczy.mytv.tv.ui.screens.channel
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +42,6 @@ import top.yogiczy.mytv.tv.ui.screens.components.rememberScreenAutoCloseState
 import top.yogiczy.mytv.tv.ui.screens.datetime.components.DateTimeDetail
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
-import top.yogiczy.mytv.tv.ui.theme.colors
 import top.yogiczy.mytv.tv.ui.tooling.PreviewWithLayoutGrids
 import top.yogiczy.mytv.tv.ui.utils.ifElse
 
@@ -76,9 +74,9 @@ fun ChannelScreen(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        Color.Black.copy(alpha = 0.18f),
-                        Color.Black.copy(alpha = 0.46f),
-                        Color.Black.copy(alpha = 0.88f),
+                        Color.Black.copy(alpha = 0.53f),
+                        MaterialTheme.colorScheme.background.copy(alpha = 0.43f),
+                        MaterialTheme.colorScheme.background.copy(alpha = 0.66f),
                     ),
                 ),
             ),
@@ -127,16 +125,7 @@ fun ChannelScreenTopRight(
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .background(
-                    MaterialTheme.colors.surfaceContainerLow.copy(alpha = 0.88f),
-                    RoundedCornerShape(18.dp),
-                )
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.borderVariant.copy(alpha = 0.72f),
-                    RoundedCornerShape(18.dp),
-                )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ChannelNumber(channelNumberProvider = channelNumberProvider)
@@ -183,7 +172,7 @@ private fun ChannelScreenBottom(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             ChannelInfo(
-                modifier = Modifier.padding(start = childPadding.start, end = childPadding.end),
+                modifier = Modifier.padding(start = childPadding.start, end = childPadding.end).fillMaxWidth(0.68f),
                 channelProvider = currentChannelProvider,
                 channelUrlIdxProvider = currentChannelUrlIdxProvider,
                 recentEpgProgrammeProvider = {

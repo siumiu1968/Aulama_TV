@@ -6,6 +6,14 @@ import org.junit.Test
 
 class Media3LiveOffsetPolicyTest {
     @Test
+    fun relayCoversBatchedPublicationAndHonoursExplicitOffsets() {
+        assertEquals(14_000L, liveTargetForPlayback(true, null))
+        assertNull(liveTargetForPlayback(false, null))
+        assertEquals(8_000L, liveTargetForPlayback(true, 8_000L))
+        assertEquals(8_000L, liveTargetForPlayback(false, 8_000L))
+    }
+
+    @Test
     fun `seek backwards when target delay is larger`() {
         assertEquals(
             14_000L,

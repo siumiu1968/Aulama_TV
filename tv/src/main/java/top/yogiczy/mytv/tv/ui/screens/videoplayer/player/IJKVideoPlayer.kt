@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -25,6 +26,61 @@ import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 private const val PLAYBACK_HEALTH_MIN_PROGRESS_MS = 1_500L
 private const val PLAYBACK_HEALTH_BAD_SAMPLE_LIMIT = 3
 private const val PLAYBACK_HEALTH_MAX_AV_DRIFT_SECONDS = 0.75f
+internal const val IJK_AUDIO_ONLY_STARTUP = "ijk-audio-only-startup"
+
+internal data class IjkStartupVideo(
+    val packets: Long,
+    val queuedMs: Long,
+    val decodeFps: Float,
+    val outputFps: Float,
+)
+
+/** Repeated buffering, even with network traffic, may be normal before a live keyframe. */
+internal class IjkStartupBuffering {
+    private var audioStarted = false
+    private var buffering = false
+    private var firstEnd = 0L
+    private var lastEnd = 0L
+    private var cycles = 0
+    private var lastSample = 0L
+    private var lastPackets = 0L
+    private var backlogSince = 0L
+    private var videoProgress = false
+
+    fun onAudio() { audioStarted = true }
+    fun onStart() { buffering = audioStarted }
+
+    fun onEnd(now: Long, sample: () -> IjkStartupVideo?): Boolean {
+        if (!buffering || videoProgress) return false
+        buffering = false
+        if (cycles == 0 || now - lastEnd > 750L) {
+            firstEnd = now
+            cycles = 0
+            lastPackets = 0L
+        }
+        lastEnd = now
+        cycles++
+        val elapsed = now - firstEnd
+        // Don't poll native counters on normal starts or on every buffering event.
+        if (elapsed < 4_000L || now - lastSample < 500L) return false
+        lastSample = now
+        val video = sample()
+        if (video == null || !video.decodeFps.isFinite() || !video.outputFps.isFinite() ||
+            video.decodeFps != 0f || video.outputFps != 0f
+        ) {
+            // Any decoded frame or unknown decoder state keeps the normal first-frame deadline.
+            videoProgress = true
+            return false
+        }
+        if (video.queuedMs < 1_000L || video.packets <= 0L) {
+            lastPackets = 0L
+            return false
+        }
+        if (lastPackets == 0L || video.packets <= lastPackets) backlogSince = now
+        lastPackets = video.packets
+        return elapsed >= 7_000L && cycles * 375L >= elapsed && now - backlogSince >= 2_500L
+    }
+}
 
 internal enum class IJKPlaybackHealthIssue(val reasonCode: String) {
     STALLED("ijk-playback-stalled"),
@@ -112,6 +168,7 @@ class IJKVideoPlayer(
     private val log = Logger.create(javaClass.simpleName)
 
     private var currentRoute: ChannelRoute? = null
+    private var startupBuffering: IjkStartupBuffering? = null
     private var retryCount = 0
     private val maxRetryCount = 1
 
@@ -119,15 +176,9 @@ class IJKVideoPlayer(
         IjkMediaPlayer()
     }
 
-    private val useSoftwareDecode: Boolean
-        get() = forceSoftwareDecode || (
-            Configs.videoPlayerForceSoftDecode &&
-                currentRoute?.quality != ChannelQuality.UHD_4K
-            )
-
     private fun setOption() {
         ijkPlayer.apply {
-            val softwareDecode = useSoftwareDecode
+            val softwareDecode = forceSoftwareDecode
             val isHls = currentRoute?.url?.let(::isLikelyHlsStreamUrl) == true
             val timeoutUs = Configs.videoPlayerLoadTimeout * 1_000L
             val analyzeDurationUs = if (softwareDecode) 6_000_000L else 2_000_000L
@@ -325,6 +376,9 @@ class IJKVideoPlayer(
                 triggerError(PlaybackException("AUDIO_DECODER_UNAVAILABLE", 10004))
                 return
             }
+            if (mediaInfo?.mMeta?.mVideoStream != null && currentRoute?.quality != ChannelQuality.UHD_4K) {
+                startupBuffering = IjkStartupBuffering()
+            }
             updateFrameRateHint()
             triggerReady()
             if (canStartPlayback) play()
@@ -344,9 +398,31 @@ class IJKVideoPlayer(
         
         override fun onInfo(mp: IMediaPlayer?, what: Int, extra: Int): Boolean {
             when (what) {
-                IMediaPlayer.MEDIA_INFO_BUFFERING_START -> triggerBuffering(true)
-                IMediaPlayer.MEDIA_INFO_BUFFERING_END -> triggerBuffering(false)
+                IMediaPlayer.MEDIA_INFO_AUDIO_RENDERING_START -> startupBuffering?.onAudio()
+                IMediaPlayer.MEDIA_INFO_VIDEO_DECODED_START -> startupBuffering = null
+                IMediaPlayer.MEDIA_INFO_BUFFERING_START -> {
+                    startupBuffering?.onStart()
+                    triggerBuffering(true)
+                }
+                IMediaPlayer.MEDIA_INFO_BUFFERING_END -> {
+                    val monitor = startupBuffering
+                    val stalled = monitor != null && canStartPlayback && currentSurface?.isValid == true &&
+                        monitor.onEnd(SystemClock.elapsedRealtime()) {
+                            runCatching {
+                                IjkStartupVideo(
+                                    ijkPlayer.videoCachedPackets, ijkPlayer.videoCachedDuration,
+                                    ijkPlayer.videoDecodeFramesPerSecond, ijkPlayer.videoOutputFramesPerSecond,
+                                )
+                            }.getOrNull()
+                        }
+                    triggerBuffering(false)
+                    if (stalled) {
+                        startupBuffering = null
+                        triggerPlaybackDegraded(IJK_AUDIO_ONLY_STARTUP)
+                    }
+                }
                 IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
+                    startupBuffering = null
                     retryCount = 0
                     updateFrameRateHint()
                     triggerFirstFrame()
@@ -396,6 +472,7 @@ class IJKVideoPlayer(
     }
 
     override fun release() {
+        startupBuffering = null
         playbackAttemptGeneration += 1
         retryJob?.cancel()
         retryJob = null
@@ -412,6 +489,7 @@ class IJKVideoPlayer(
     }
 
     private fun prepareRoute(route: ChannelRoute, resetRetryBudget: Boolean) {
+        startupBuffering = null
         playbackAttemptGeneration += 1
         retryJob?.cancel()
         retryJob = null
@@ -474,6 +552,7 @@ class IJKVideoPlayer(
     }
 
     override fun stop() {
+        startupBuffering = null
         playbackAttemptGeneration += 1
         retryJob?.cancel()
         retryJob = null

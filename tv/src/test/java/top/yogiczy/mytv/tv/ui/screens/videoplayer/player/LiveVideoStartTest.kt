@@ -1,0 +1,66 @@
+package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LiveVideoStartTest {
+    @Test fun onlyAnAlreadyPlayingStuckRelayWithAnEligibleBackupSkipsTheLocalSeek() {
+        val gate = LiveVideoStart()
+        assertFalse(gate.switchStuckRelay(true, true) { error("not yet playing") })
+        gate.update(rendered = true, playing = true)
+        assertFalse(gate.switchStuckRelay(false, true) { error("direct") })
+        assertFalse(gate.switchStuckRelay(true, false) { error("transient error") })
+        assertFalse(gate.switchStuckRelay(true, true) { false })
+        assertTrue(gate.switchStuckRelay(true, true) { true })
+    }
+
+    @Test fun oneBurstOfAudioCallbacksDoesNotReplaceAPlayingStream() {
+        val window = AudioUnderrunWindow()
+        assertEquals(1, window.record(20_200))
+        assertEquals(0, window.record(20_220))
+        assertEquals(0, window.record(20_300))
+        assertEquals(2, window.record(22_000))
+        assertEquals(3, window.record(25_000))
+        assertEquals(1, window.record(41_000))
+        window.clear()
+        assertEquals(1, window.record(41_010))
+    }
+
+    @Test fun posterIsNotPlaybackAndRebufferDoesNotRestartLearning() {
+        val gate = LiveVideoStart()
+        assertFalse(gate.update(rendered = true, playing = false))
+        assertTrue(gate.update(rendered = false, playing = true))
+        assertFalse(gate.update(rendered = false, playing = false))
+        assertFalse(gate.update(rendered = true, playing = true))
+    }
+
+    @Test fun audioAloneIsNotPlayback() {
+        val gate = LiveVideoStart()
+        assertFalse(gate.update(rendered = false, playing = true))
+        assertTrue(gate.update(rendered = true, playing = true))
+    }
+
+    @Test fun expiredLivePositionRecoversOnceAfterTwoEmptySamples() {
+        val gate = LiveVideoStart()
+        repeat(2) { assertFalse(gate.recoverExpiredPosition(true, -850, 0)) }
+        assertTrue(gate.update(rendered = true, playing = true))
+        assertFalse(gate.recoverExpiredPosition(true, -850, 0))
+        assertTrue(gate.recoverExpiredPosition(true, -15_850, 0))
+        repeat(4) { assertFalse(gate.recoverExpiredPosition(true, -15_850, 0)) }
+    }
+
+    @Test fun neverSeekOnReplayPauseTransientDriftOrUsableBuffer() {
+        val gate = LiveVideoStart()
+        gate.update(rendered = true, playing = true)
+        repeat(3) {
+            assertFalse(gate.recoverExpiredPosition(true, -850, 0))
+            assertFalse(gate.recoverExpiredPosition(false, -850, 0))
+            assertFalse(gate.recoverExpiredPosition(true, -20, 0))
+            assertFalse(gate.recoverExpiredPosition(true, -850, 1_500))
+            assertFalse(gate.recoverExpiredPosition(true, Long.MIN_VALUE + 1, 0))
+            assertFalse(gate.recoverExpiredPosition(true, 0, 0))
+        }
+    }
+}

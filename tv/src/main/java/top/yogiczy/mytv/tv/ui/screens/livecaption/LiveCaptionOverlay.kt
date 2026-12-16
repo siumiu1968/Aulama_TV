@@ -106,7 +106,7 @@ fun LiveCaptionOverlay(
                 Text(
                     text = message,
                     modifier = Modifier
-                        .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 18.dp, vertical = 9.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.92f),

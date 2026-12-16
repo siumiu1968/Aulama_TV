@@ -1,5 +1,8 @@
 package top.yogiczy.mytv.tv.ui.screens.channel
 
+import top.yogiczy.mytv.tv.ui.theme.tvReveal
+import top.yogiczy.mytv.tv.ui.theme.tvPanel
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -26,6 +29,7 @@ fun ChannelNumberSelectScreen(
     modifier: Modifier = Modifier,
     channelNumberProvider: () -> String = { "" },
 ) {
+    if (channelNumberProvider().isEmpty()) return
     val childPadding = rememberChildPadding()
 
     Box(
@@ -34,7 +38,7 @@ fun ChannelNumberSelectScreen(
             .padding(top = childPadding.top, end = childPadding.end)
     ) {
         ChannelNumber(
-            modifier = Modifier.align(Alignment.TopEnd),
+            modifier = Modifier.align(Alignment.TopEnd).tvReveal(channelNumberProvider()).tvPanel().padding(horizontal = 16.dp, vertical = 4.dp),
             channelNumberProvider = channelNumberProvider,
         )
     }
@@ -67,7 +71,7 @@ class ChannelNumberSelectState(
 
     @OptIn(FlowPreview::class)
     suspend fun observe() {
-        channel.consumeAsFlow().debounce { (4 - it.length) * 1000L }.collect {
+        channel.consumeAsFlow().debounce { (4 - it.length).coerceAtLeast(0) * 1000L }.collect {
             onConfirm(it)
             _channelNumber = ""
         }

@@ -1,5 +1,9 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import top.yogiczy.mytv.tv.ui.material.LoadingAurora
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.setValue
 import android.view.SurfaceView
 import android.view.TextureView
 import androidx.compose.animation.core.animateFloatAsState
@@ -36,12 +40,18 @@ fun VideoPlayerScreen(
     state: VideoPlayerState = rememberVideoPlayerState(),
     settingsViewModel: SettingsViewModel = viewModel(),
     showMetadataProvider: () -> Boolean = { false },
+    showStatus: Boolean = true,
+    settingsVisible: Boolean = false,
+    awaitingPicture: Boolean = !state.hasRenderedFirstFrame,
+    onChooseChannel: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val previousFrameCoverAlpha by animateFloatAsState(
-        targetValue = if (state.hasRenderedFirstFrame) 0f else 1f,
-        animationSpec = tween(durationMillis = 180),
-        label = "channel-switch-cover",
+    // This is a channel-level latch. Decoder retries and ordinary buffering
+    // after the first picture leave the video surface unobstructed.
+    val cover by animateFloatAsState(
+        targetValue = if (awaitingPicture) 1f else 0f,
+        animationSpec = tween(if (awaitingPicture) 95 else 245, easing = FastOutSlowInEasing),
+        label = "first-picture-reveal",
     )
 
     Box(
@@ -92,19 +102,26 @@ fun VideoPlayerScreen(
             }
         }
 
-        // 換台期間遮住 SurfaceView 留低嘅舊畫面；首格新畫面出現後先淡走。
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = previousFrameCoverAlpha))
-        )
+        if (awaitingPicture || cover > 0f) {
+            val loading = state.error == null && !state.hasTerminalRetry
+            LoadingAurora(
+                modifier = Modifier.graphicsLayer {
+                    alpha = cover
+                    scaleX = 1f + (1f - cover) * .038f
+                    scaleY = scaleX
+                },
+                moving = loading && state.isPlaybackForeground && !settingsVisible,
+                showDots = loading && showStatus,
+                status = if (loading) state.retryMessage ?: "正在連接" else "暫時無法播放",
+            )
+        }
     }
 
-    VideoPlayerScreenCover(
+    if (showStatus) VideoPlayerScreenCover(
+        onChooseChannel = onChooseChannel,
         showMetadataProvider = showMetadataProvider,
         metadataProvider = state::metadata,
         errorProvider = state::error,
-        retryMessageProvider = state::retryMessage,
         terminalRetryAvailableProvider = state::hasTerminalRetry,
         playbackForegroundProvider = { state.isPlaybackForeground },
         onRetry = state::retryTerminalError,
@@ -117,10 +134,10 @@ private fun VideoPlayerScreenCover(
     showMetadataProvider: () -> Boolean = { false },
     metadataProvider: () -> VideoPlayer.Metadata = { VideoPlayer.Metadata() },
     errorProvider: () -> String? = { null },
-    retryMessageProvider: () -> String? = { null },
     terminalRetryAvailableProvider: () -> Boolean = { false },
     playbackForegroundProvider: () -> Boolean = { true },
     onRetry: () -> Unit = {},
+    onChooseChannel: () -> Unit = {},
 ) {
     val childPadding = rememberChildPadding()
 
@@ -135,10 +152,10 @@ private fun VideoPlayerScreenCover(
         VideoPlayerError(
             modifier = Modifier.align(Alignment.Center),
             errorProvider = errorProvider,
-            retryMessageProvider = retryMessageProvider,
             terminalRetryAvailableProvider = terminalRetryAvailableProvider,
             focusRequestKeyProvider = playbackForegroundProvider,
             onRetry = onRetry,
+            onChooseChannel = onChooseChannel,
         )
     }
 }

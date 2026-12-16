@@ -19,14 +19,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
-import top.yogiczy.mytv.tv.ui.screens.settings.SettingsViewModel
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJKVideoPlayer
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_AUDIO_ONLY_STARTUP
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LeTvVideoPlayer
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.Media3VideoPlayer
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
@@ -79,6 +78,17 @@ internal fun selectPlaybackModeForRoute(
     else -> IptvPlaybackMode.MEDIA3
 }
 
+internal fun effectivePlaybackMode(
+    requested: IptvPlaybackMode,
+    quality: ChannelQuality,
+    preferSoftware: Boolean,
+): IptvPlaybackMode = when {
+    requested == IptvPlaybackMode.MEDIA3 -> requested
+    quality == ChannelQuality.UHD_4K -> IptvPlaybackMode.IJK
+    preferSoftware -> IptvPlaybackMode.IJK_SOFTWARE
+    else -> requested
+}
+
 internal fun playbackModeFallbackCandidates(
     quality: ChannelQuality,
     currentMode: IptvPlaybackMode,
@@ -119,6 +129,7 @@ internal fun shouldTryFirstFrameDecoderFallback(
 ): Boolean = quality == ChannelQuality.UHD_4K || (videoWidth > 0 && videoHeight > 0)
 
 internal fun shouldTryPlaybackModeFallbackForDegradation(reason: String): Boolean = reason !in setOf(
+    "long-rebuffer",
     "ijk-slow-rendering",
     "ijk-av-sync-drift",
     "slow-rendering",
@@ -194,7 +205,6 @@ internal fun liveCaptionOffsetAction(
 @Stable
 class VideoPlayerState(
     private var instance: VideoPlayer,
-    private val settingsViewModel: SettingsViewModel,
     private val context: android.content.Context,
     private val coroutineScope: kotlinx.coroutines.CoroutineScope,
     private var defaultDisplayModeProvider: () -> VideoPlayerDisplayMode = { VideoPlayerDisplayMode.ORIGINAL },
@@ -226,6 +236,7 @@ class VideoPlayerState(
         IptvPlaybackHealthPolicy.start(0L)
     private var currentFirstFrameTimeoutMs = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
     private var degradedReported = false
+    internal var hasReadyStallBackup: () -> Boolean = { false }
     private var appInForeground by mutableStateOf(false)
     private var terminalRetryAction: (() -> Unit)? = null
     private var continuousHealthStartMs = 0L
@@ -278,12 +289,7 @@ class VideoPlayerState(
     val playbackMode: IptvPlaybackMode
         get() = when (activePlayerType) {
             Configs.VideoPlayerType.MEDIA3 -> IptvPlaybackMode.MEDIA3
-            Configs.VideoPlayerType.IJK -> if (
-                activeIJKSoftwareDecode || (
-                    Configs.videoPlayerForceSoftDecode &&
-                        currentRoute?.quality != ChannelQuality.UHD_4K
-                    )
-            ) {
+            Configs.VideoPlayerType.IJK -> if (activeIJKSoftwareDecode) {
                 IptvPlaybackMode.IJK_SOFTWARE
             } else {
                 IptvPlaybackMode.IJK
@@ -323,7 +329,9 @@ class VideoPlayerState(
         resetPlaybackHealthWindow()
         degradedReported = false
         currentRoute = route
-        val mode = selectPlaybackMode(route, preferredPlaybackMode)
+        val mode = effectivePlaybackMode(
+            selectPlaybackMode(route, preferredPlaybackMode), route.quality, Configs.videoPlayerForceSoftDecode,
+        )
         activeStabilityProfile = selectIptvStabilityProfile(learnedHealth, mode)
         requiresSurfaceView = route.quality == ChannelQuality.UHD_4K ||
             mode == IptvPlaybackMode.MEDIA3
@@ -580,7 +588,7 @@ class VideoPlayerState(
                 IptvDegradationReason.FirstFrameTimeout -> shouldTryFirstFrameDecoderFallback(
                     currentRoute?.quality, metadata.videoWidth, metadata.videoHeight,
                 )
-                IptvDegradationReason.LongRebuffer -> true
+                IptvDegradationReason.LongRebuffer -> !hasReadyStallBackup()
                 else -> currentRoute?.quality == ChannelQuality.UHD_4K
             },
         )
@@ -644,7 +652,10 @@ class VideoPlayerState(
     private fun tryPlaybackModeFallback(): Boolean {
         val route = currentRoute ?: return false
         val candidates = playbackModeFallbackCandidates(route.quality, playbackMode)
-        val nextMode = candidates.firstOrNull { it !in attemptedPlaybackModes } ?: return false
+        val preferSoftware = Configs.videoPlayerForceSoftDecode
+        val nextMode = candidates.asSequence()
+            .map { effectivePlaybackMode(it, route.quality, preferSoftware) }
+            .firstOrNull { it !in attemptedPlaybackModes } ?: return false
         val previousMode = playbackMode
         attemptedPlaybackModes += nextMode
         if (route.quality == ChannelQuality.UHD_4K && nextMode == IptvPlaybackMode.IJK) {
@@ -722,7 +733,9 @@ class VideoPlayerState(
             forceSoftwareDecode = true,
             stabilityProfile = stabilityProfile,
         )
-        IptvPlaybackMode.MEDIA3 -> Media3VideoPlayer(context, coroutineScope, stabilityProfile)
+        IptvPlaybackMode.MEDIA3 -> Media3VideoPlayer(context, coroutineScope, stabilityProfile) {
+            appInForeground && !degradedReported && hasReadyStallBackup()
+        }
     }
 
     private fun prepareWithMode(route: ChannelRoute, mode: IptvPlaybackMode) {
@@ -920,6 +933,15 @@ class VideoPlayerState(
         }
         source.onPlaybackDegraded { reason ->
             if (!acceptsSourceCallback()) return@onPlaybackDegraded
+            if (reason == IJK_AUDIO_ONLY_STARTUP) {
+                // Only change decoder on this same direct route. Never spend the
+                // route/relay retry budget or report this as a playback success.
+                if (appInForeground && !hasRenderedFirstFrame && !degradedReported &&
+                    attemptedPlaybackModes.size == 1 && currentRoute?.quality != ChannelQuality.UHD_4K &&
+                    currentFirstFrameTimeoutMs == IptvPlaybackHealthPolicy.firstFrameTimeoutMs
+                ) tryPlaybackModeFallback()
+                return@onPlaybackDegraded
+            }
             reportPlaybackDegraded(
                 reason,
                 allowPlaybackModeFallback = shouldTryPlaybackModeFallbackForDegradation(reason),
@@ -930,27 +952,17 @@ class VideoPlayerState(
     fun initialize() {
         if (initialized) return
         initialized = true
-        settingsViewModel.videoPlayerTypeValue = Configs.videoPlayerType
-        settingsViewModel.onVideoPlayerTypeChanged = { _ ->
-            currentRoute?.let { route ->
-                val wasPlaying = isPlaying
-                val position = currentPosition
-                prepare(route)
-                seekTo(position)
-                if (wasPlaying) play()
-            }
-        }
         configureInstance()
     }
 
     fun release() {
         initialized = false
         activePlayerSession += 1
-        settingsViewModel.onVideoPlayerTypeChanged = null
         onReadyListeners.clear()
         onFirstFrameListeners.clear()
         onErrorListeners.clear()
         onInterruptListeners.clear()
+        hasReadyStallBackup = { false }
         onPlaybackIssueObservedListeners.clear()
         onPlaybackDegradedListeners.clear()
         bufferingHealthJob?.cancel()
@@ -966,7 +978,6 @@ class VideoPlayerState(
 @Composable
 fun rememberVideoPlayerState(
     defaultDisplayModeProvider: () -> VideoPlayerDisplayMode = { VideoPlayerDisplayMode.ORIGINAL },
-    settingsViewModel: SettingsViewModel = viewModel(),
 ): VideoPlayerState {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -978,7 +989,6 @@ fun rememberVideoPlayerState(
         }
         VideoPlayerState(
             player,
-            settingsViewModel,
             context,
             coroutineScope,
             defaultDisplayModeProvider,

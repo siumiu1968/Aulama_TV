@@ -1,11 +1,66 @@
 package top.yogiczy.mytv.tv.ui.screens.main.components
 
+import top.yogiczy.mytv.core.data.entities.channel.Channel
+import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
+import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun autoUsesTransportBackupsAndGuestsOnlyUseFreshPositiveProbes() {
+        val ready = IptvRouteProbeStatus.AVAILABLE
+        assertTrue(hasAutomaticStallAlternative("auto", true, 90_000L, null))
+        assertFalse(hasAutomaticStallAlternative("auto", false, 5_000L, ready))
+        assertFalse(hasAutomaticStallAlternative("direct", true, 5_000L, null))
+        assertTrue(hasAutomaticStallAlternative("direct", false, 15_000L, ready))
+        assertFalse(hasAutomaticStallAlternative("direct", false, 30_001L, ready))
+        listOf("hk_relay", "jp_relay", "sg_relay").forEach {
+            assertFalse(hasAutomaticStallAlternative(it, true, 5_000L, ready))
+        }
+    }
+
+    @Test fun recoveryOnlySkipsSameDecoderRetryForReadyAutomaticBackups() {
+        val ready = IptvRouteProbeStatus.AVAILABLE
+        assertTrue(preferStallBackup(true, true, 90_000, null))
+        assertTrue(preferStallBackup(true, false, 12_000, ready))
+        assertFalse(preferStallBackup(false, true, 10_000, ready))
+        assertFalse(preferStallBackup(true, false, 31_000, ready))
+        assertFalse(preferStallBackup(true, false, 12_000, IptvRouteProbeStatus.INCONCLUSIVE))
+        assertFalse(preferStallBackup(true, false, 12_000, IptvRouteProbeStatus.UNAVAILABLE))
+    }
+
+    @Test fun pausedOrStalledTimeIsNeverCreditedAsStable() {
+        assertEquals(0L, remainingStableWatchMs(0L, 0L))
+        assertEquals(0L, remainingStableWatchMs(2_000L, 0L))
+        assertEquals(0L, remainingStableWatchMs(61_000L, 60_000L))
+        assertEquals(0L, remainingStableWatchMs(0L, 60_000L))
+        assertEquals(45_000L, remainingStableWatchMs(105_000L, 60_000L))
+    }
+
+    @Test
+    fun initialLoadingContinuesAcrossAttemptsAndNeverReturnsDuringRebuffer() {
+        val opening = PlaybackOpening()
+        val channel = Channel(id = "81", name = "Jade")
+        opening.select(channel, null)
+        opening.select(channel.copy(logo = "a"), null)
+        assertTrue(opening.awaitingPicture)
+        opening.firstFrame()
+        opening.select(channel.copy(routes = listOf(httpRoute)), null)
+        assertFalse(opening.awaitingPicture)
+        opening.select(channel, 1000L)
+        assertTrue(opening.awaitingPicture)
+        opening.firstFrame()
+        opening.select(channel, 1000L)
+        assertFalse(opening.awaitingPicture)
+        opening.select(Channel(id = "83", name = "News"), null)
+        assertTrue(opening.awaitingPicture)
+    }
+
+    private val httpRoute = ChannelRoute(url = "https://example.org/live.m3u8", quality = ChannelQuality.FULL_HD)
+
     @Test
     fun exhaustedAlternateDecoderDoesNotRepeatCompleteReloadCycle() {
         assertFalse(shouldReloadCurrentCandidate("long-rebuffer", alternateModeTried = true))

@@ -1,5 +1,7 @@
 package top.yogiczy.mytv.tv.ui.screens.settings.components
 
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,11 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.Text
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgrammeReserve
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgrammeReserveList
@@ -22,49 +21,37 @@ import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-@Composable
-fun SettingsCategoryEpgReserve(
-    modifier: Modifier = Modifier,
-    settingsViewModel: SettingsViewModel = viewModel(),
+internal fun LazyListScope.reservationSettings(
+    settingsViewModel: SettingsViewModel,
+    focusManager: FocusManager,
 ) {
-    val focusManager = LocalFocusManager.current
     val epgChannelReserveList = settingsViewModel.epgChannelReserveList.sortedBy { it.startAt }
-
-    SettingsContentList(modifier) {
-        item {
-            SettingsListItem(
-                modifier = Modifier.focusRequester(it),
-                headlineContent = "當前已預約",
-                trailingContent = "${settingsViewModel.epgChannelReserveList.size}個節目",
-            )
-        }
-
-        item {
-            SettingsListItem(
-                headlineContent = "清空全部預約",
-                supportingContent = "短按立即清空全部預約",
-                onSelected = {
-                    settingsViewModel.epgChannelReserveList = EpgProgrammeReserveList()
+    if (epgChannelReserveList.isEmpty()) return
+    item {
+        SettingsListItem(
+            headlineContent = "已預約節目",
+            trailingContent = "${epgChannelReserveList.size} 個",
+            supportingContent = "長按確定清除所有預約",
+            onLongSelected = {
+                focusManager.moveFocus(FocusDirection.Up)
+                settingsViewModel.epgChannelReserveList = EpgProgrammeReserveList()
+            },
+        )
+    }
+    items(epgChannelReserveList) {
+        SettingsCategoryEpgReserveItem(
+            epgProgrammeReserve = it,
+            onCancelReserve = {
+                if (it == epgChannelReserveList.last()) {
+                    focusManager.moveFocus(FocusDirection.Up)
                 }
-            )
-        }
 
-        items(epgChannelReserveList) {
-            SettingsCategoryEpgReserveItem(
-                epgProgrammeReserve = it,
-                onCancelReserve = {
-                    if (it == epgChannelReserveList.last()) {
-                        focusManager.moveFocus(FocusDirection.Up)
-                    }
-
-                    settingsViewModel.epgChannelReserveList =
-                        EpgProgrammeReserveList(settingsViewModel.epgChannelReserveList - it)
-                },
-            )
-        }
+                settingsViewModel.epgChannelReserveList =
+                    EpgProgrammeReserveList(settingsViewModel.epgChannelReserveList - it)
+            },
+        )
     }
 }
-
 @Composable
 private fun SettingsCategoryEpgReserveItem(
     modifier: Modifier = Modifier,

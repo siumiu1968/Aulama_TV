@@ -1,7 +1,19 @@
 package top.yogiczy.mytv.tv.ui.screens.classicchannel.components
 
+import androidx.compose.foundation.shape.CircleShape
+import top.yogiczy.mytv.tv.ui.theme.TvRowShape
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
+import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.tv.material3.Icon
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Column
+import top.yogiczy.mytv.tv.ui.theme.tvListColors
+import top.yogiczy.mytv.tv.ui.theme.TvText
+import top.yogiczy.mytv.tv.ui.theme.TvProgress
+import top.yogiczy.mytv.tv.ui.theme.TvLive
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,10 +25,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import top.yogiczy.mytv.tv.ui.material.TvLazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -30,20 +41,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.DenseListItem
-import androidx.tv.material3.Border
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -60,9 +67,6 @@ import top.yogiczy.mytv.tv.ui.material.rememberDebounceState
 import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelItemLogo
 import top.yogiczy.mytv.tv.ui.screens.settings.LocalSettings
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
-import top.yogiczy.mytv.tv.ui.theme.AulamaTvBlue
-import top.yogiczy.mytv.tv.ui.theme.AulamaTvCyan
-import top.yogiczy.mytv.tv.ui.theme.AulamaTvOrange
 import top.yogiczy.mytv.tv.ui.utils.handleKeyEvents
 import top.yogiczy.mytv.tv.ui.utils.ifElse
 import top.yogiczy.mytv.tv.ui.utils.saveFocusRestorer
@@ -131,77 +135,83 @@ fun ClassicChannelItemList(
         }
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxHeight()
-            .width(if (showChannelLogoProvider()) 292.dp else 236.dp)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xE60A1725),
-                        Color(0xD90B1B2B),
-                        Color(0xD9101725),
-                    )
-                )
-            )
-            .ifElse(
-                LocalSettings.current.uiFocusOptimize,
-                Modifier.saveFocusRestorer {
-                    itemFocusRequesterList[channelList.indexOf(focusedChannel)]
-                },
-            ),
-        state = listState,
-        contentPadding = PaddingValues(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    Column(
+        modifier = modifier.fillMaxHeight().width(if (showChannelLogoProvider()) 318.dp else 248.dp),
     ) {
-        itemsIndexed(channelList, key = { _, channel -> channel.hashCode() }) { index, channel ->
-            val isSelected by remember { derivedStateOf { channel == focusedChannel } }
-            val initialFocused by remember {
-                derivedStateOf { !hasFocused && channel == initialChannel }
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(channelGroup.name, style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${channelList.size} 台", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (channelList.isEmpty()) {
+            Text("未有頻道", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodyMedium)
+        }
+        TvLazyColumn(
+            modifier = Modifier.fillMaxWidth()
+                .ifElse(
+                    LocalSettings.current.uiFocusOptimize,
+                    Modifier.saveFocusRestorer {
+                        itemFocusRequesterList.getOrNull(channelList.indexOf(focusedChannel)) ?: FocusRequester.Default
+                    },
+                ),
+            state = listState,
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            itemsIndexed(channelList, key = { _, channel -> channel.hashCode() }) { index, channel ->
+                val isSelected = channel == initialChannel
+                val initialFocused by remember {
+                    derivedStateOf { !hasFocused && channel == initialChannel }
+                }
 
-            ClassicChannelItem(
-                modifier = Modifier
-                    .ifElse(
-                        index == 0,
-                        Modifier
-                            .focusRequester(firstFocusRequester)
-                            .handleKeyEvents(onUp = { scrollToLast() })
-                    )
-                    .ifElse(
-                        index == channelList.lastIndex,
-                        Modifier
-                            .focusRequester(lastFocusRequester)
-                            .handleKeyEvents(onDown = { scrollToFirst() })
-                    ),
-                channelProvider = { channel },
-                onChannelSelected = { onChannelSelected(channel) },
-                onChannelFavoriteToggle = {
-                    if (inFavoriteModeProvider()) {
-                        if (channelList.size == 1) {
-                            focusManager.moveFocus(FocusDirection.Left)
-                        } else if (channelList.first() == channel) {
-                            focusManager.moveFocus(FocusDirection.Down)
-                        } else if (channelList.last() == channel) {
-                            focusManager.moveFocus(FocusDirection.Up)
-                        } else {
-                            focusManager.moveFocus(FocusDirection.Down)
+                ClassicChannelItem(
+                    modifier = Modifier
+                        .ifElse(
+                            index == 0,
+                            Modifier
+                                .focusRequester(firstFocusRequester)
+                                .handleKeyEvents(onUp = { scrollToLast() })
+                        )
+                        .ifElse(
+                            index == channelList.lastIndex,
+                            Modifier
+                                .focusRequester(lastFocusRequester)
+                                .handleKeyEvents(onDown = { scrollToFirst() })
+                        ),
+                    channelProvider = { channel },
+                    onChannelSelected = { onChannelSelected(channel) },
+                    onChannelFavoriteToggle = {
+                        if (inFavoriteModeProvider()) {
+                            if (channelList.size == 1) {
+                                focusManager.moveFocus(FocusDirection.Left)
+                            } else if (channelList.first() == channel) {
+                                focusManager.moveFocus(FocusDirection.Down)
+                            } else if (channelList.last() == channel) {
+                                focusManager.moveFocus(FocusDirection.Up)
+                            } else {
+                                focusManager.moveFocus(FocusDirection.Down)
+                            }
                         }
-                    }
-                    onChannelFavoriteToggle(channel)
-                },
-                onChannelFocused = {
-                    focusedChannel = channel
-                    onChannelFocusedDebounce.send()
-                },
-                recentEpgProgrammeProvider = { epgListProvider().recentProgramme(channel) },
-                showEpgProgrammeProgressProvider = showEpgProgrammeProgressProvider,
-                focusRequesterProvider = { itemFocusRequesterList[index] },
-                initialFocusedProvider = { initialFocused },
-                onInitialFocused = { hasFocused = true },
-                isSelectedProvider = { isSelected },
-                showChannelLogoProvider = showChannelLogoProvider,
-            )
+                        onChannelFavoriteToggle(channel)
+                    },
+                    onChannelFocused = {
+                        focusedChannel = channel
+                        onChannelFocusedDebounce.send()
+                    },
+                    recentEpgProgrammeProvider = { epgListProvider().recentProgramme(channel) },
+                    showEpgProgrammeProgressProvider = showEpgProgrammeProgressProvider,
+                    focusRequesterProvider = { itemFocusRequesterList[index] },
+                    initialFocusedProvider = { initialFocused },
+                    onInitialFocused = { hasFocused = true },
+                    isSelectedProvider = { isSelected },
+                    showChannelLogoProvider = showChannelLogoProvider,
+                )
+            }
         }
     }
 }
@@ -222,7 +232,7 @@ private fun ClassicChannelItem(
     isSelectedProvider: () -> Boolean = { false },
 ) {
     val channel = channelProvider()
-    val nowEpgProgramme = recentEpgProgrammeProvider()?.now
+    val nowEpgProgramme = recentEpgProgrammeProvider()?.now?.takeUnless { it == EpgProgramme.EMPTY }
     val showEpgProgrammeProgress = showEpgProgrammeProgressProvider()
     val focusRequester = focusRequesterProvider()
 
@@ -240,22 +250,15 @@ private fun ClassicChannelItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showChannelLogoProvider()) {
-            Box(
-                modifier = Modifier
-                    .height(40.dp)
-                    .aspectRatio(1.6f),
-                contentAlignment = Alignment.Center
-            ) {
-                ChannelItemLogo(
-                    modifier = Modifier.fillMaxHeight(),
-                    logoProvider = { channel.logo },
-                    textFallbackProvider = { channel.name },
-                )
-            }
+            ChannelItemLogo(
+                modifier = Modifier.height(48.dp).aspectRatio(1.63f),
+                logoProvider = { channel.logo },
+                textFallbackProvider = { channel.name },
+            )
         }
 
-        val itemShape = RoundedCornerShape(12.dp)
-        Box(modifier = modifier.clip(itemShape)) {
+        val itemShape = TvRowShape
+        Box(modifier = modifier.tvFocusLift().clip(itemShape)) {
             DenseListItem(
                 modifier = Modifier
                     .focusRequester(focusRequester)
@@ -268,57 +271,49 @@ private fun ClassicChannelItem(
                         onLongSelect = onChannelFavoriteToggle,
                     ),
                 shape = ListItemDefaults.shape(shape = itemShape),
-                colors = ListItemDefaults.colors(
-                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                    focusedContainerColor = AulamaTvBlue.copy(alpha = 0.82f),
-                    focusedContentColor = Color.White,
-                    selectedContainerColor = AulamaTvCyan.copy(alpha = 0.16f),
-                    selectedContentColor = Color.White,
-                    focusedSelectedContainerColor = AulamaTvBlue.copy(alpha = 0.88f),
-                    focusedSelectedContentColor = Color.White,
-                ),
-                scale = ListItemDefaults.scale(focusedScale = 1.018f),
-                border = ListItemDefaults.border(
-                    focusedBorder = Border(
-                        border = BorderStroke(2.dp, AulamaTvCyan),
-                        shape = itemShape,
-                    ),
-                ),
+                colors = tvListColors(),
+                scale = ListItemDefaults.scale(focusedScale = 1f),
                 selected = isSelectedProvider(),
-                onClick = {},
-                headlineContent = {
-                    Row{
-                        Text(
-                            text = channel.id,
-                            maxLines = 1,
-                            color = if (isFocused) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 3.dp, end = 8.dp),
-                        )
-                        Text(
-                            channel.name,
-                            maxLines = 1,
-                            modifier = Modifier.ifElse(isFocused, Modifier.basicMarquee()),
-                        )
-                    }
-
-                },
-                supportingContent = {
+                onClick = onChannelSelected,
+                leadingContent = {
                     Text(
-                        text = nowEpgProgramme?.title ?: "精彩節目",
+                        text = channel.id.padStart(2, '0'),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (isFocused) TvText else if (isSelectedProvider()) TvLive
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                    )
+                },
+                headlineContent = {
+                    Text(
+                        channel.name, style = MaterialTheme.typography.titleMedium, maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.ifElse(isFocused, Modifier.basicMarquee()),
                     )
                 },
+                supportingContent = nowEpgProgramme?.let { programme ->
+                    @Composable {
+                        Text(
+                            programme.title, style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.ifElse(isFocused, Modifier.basicMarquee()),
+                        )
+                    }
+                },
+                trailingContent = if (isSelectedProvider()) {
+                    @Composable { Icon(Icons.Rounded.GraphicEq, "正在播放", Modifier.size(18.dp),
+                        tint = if (isFocused) TvText else TvLive) }
+                } else null,
             )
 
             if (showEpgProgrammeProgress && nowEpgProgramme != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .fillMaxWidth(nowEpgProgramme.progress())
-                        .height(3.dp)
-                        .background(AulamaTvOrange),
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .fillMaxWidth(nowEpgProgramme.progress().coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(if (isFocused) TvText else TvProgress, CircleShape),
                 )
             }
         }

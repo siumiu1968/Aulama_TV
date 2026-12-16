@@ -14,6 +14,8 @@ data class ChannelRoute(
     val tvgId: String = "",
     val tvgLanguage: String = "",
     val captionRouteId: String = "",
+    // Relay plans request HLS even when signed endpoints have no file extension.
+    @Transient val relayHls: Boolean = false,
 ) {
     val requestHeaders: Map<String, String>
         get() = buildMap {

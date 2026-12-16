@@ -27,6 +27,10 @@ object EpgChannelMatcher {
         "国际" to "國際",
     )
 
+    private val routeAnnotation = Regex("\\([^)]*(?:備用|主線|線路|自動|原生|瀏覽器|\\d{3,4}p|4k|uhd|fhd)[^)]*\\)")
+    private val routeSuffix = Regex("(?:備用|主線|線路)\\s*\\d*$")
+    private val nonName = Regex("[^a-z0-9+\\p{L}]")
+
     fun normalize(value: String): String {
         var normalized = value
             .trim()
@@ -35,9 +39,9 @@ object EpgChannelMatcher {
             .replace('）', ')')
         translations.forEach { (from, to) -> normalized = normalized.replace(from, to) }
         return normalized
-            .replace(Regex("\\([^)]*(?:備用|主線|線路|自動|原生|瀏覽器|\\d{3,4}p|4k|uhd|fhd)[^)]*\\)"), "")
-            .replace(Regex("(?:備用|主線|線路)\\s*\\d*$"), "")
-            .replace(Regex("[^a-z0-9+\\p{L}]"), "")
+            .replace(routeAnnotation, "")
+            .replace(routeSuffix, "")
+            .replace(nonName, "")
     }
 
     fun preferredGuideId(value: String): String {

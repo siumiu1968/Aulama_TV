@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.tv.ui.screens.channelurl
 
+import top.yogiczy.mytv.tv.ui.material.TvAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +25,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import kotlinx.collections.immutable.toPersistentList
@@ -46,6 +46,7 @@ fun ChannelUrlScreen(
     modifier: Modifier = Modifier,
     channelProvider: () -> Channel = { Channel() },
     currentUrlProvider: () -> String = { "" },
+    manualSelection: Boolean = false,
     isSuperAdminProvider: () -> Boolean = { false },
     transportPreferenceIdProvider: () -> String = {
         AulamaPlaybackPolicy.DEFAULT_PREFERENCE_ID
@@ -71,7 +72,7 @@ fun ChannelUrlScreen(
         val isSuperAdmin = isSuperAdminProvider()
         Column(
             modifier = Modifier
-                .width(420.dp)
+                .width(376.dp)
                 .fillMaxHeight()
                 .padding(horizontal = 4.dp)
                 .onPreviewKeyEvent {
@@ -82,26 +83,27 @@ fun ChannelUrlScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 12.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "播放線路",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = channel.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.secondary,
                     )
                     Text(
-                        text = channel.name,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = if (manualSelection) "手動選線" else "自動選線",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
-                    text = "${channel.urlList.size} 條",
+                    text = "${channel.urlList.size} 條線路",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.tertiary,
                 )
@@ -111,7 +113,7 @@ fun ChannelUrlScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -138,7 +140,7 @@ fun ChannelUrlScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                         .height(1.dp)
                         .background(MaterialTheme.colorScheme.borderVariant.copy(alpha = 0.5f)),
                 )
@@ -147,24 +149,25 @@ fun ChannelUrlScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "頻道線路",
+                    text = "線路",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.secondary,
                 )
-                Button(onClick = {
-                    screenAutoCloseState.active()
-                    onAutoSelected()
-                }) {
-                    Text("自動選線")
-                }
+                TvAction(
+                    text = if (manualSelection) "恢復自動選線" else "重新選線",
+                    onClick = {
+                        screenAutoCloseState.active()
+                        onAutoSelected()
+                    },
+                )
                 if (priorityUrls.isNotEmpty()) {
                     Text(
-                        text = "已優先 ${priorityUrls.size} 條",
+                        text = "${priorityUrls.size} 條優先",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.tertiary,
                     )
@@ -177,6 +180,7 @@ fun ChannelUrlScreen(
                     .weight(1f),
                 urlListProvider = { channel.urlList.toPersistentList() },
                 currentUrlProvider = currentUrlProvider,
+                qualityLabelProvider = { channel.routes.getOrNull(it)?.quality?.label.orEmpty() },
                 priorityUrlsProvider = { priorityUrls },
                 entryFocusRequester = sourceEntryFocusRequester,
                 focusSelectedOnLaunch = !isSuperAdmin,

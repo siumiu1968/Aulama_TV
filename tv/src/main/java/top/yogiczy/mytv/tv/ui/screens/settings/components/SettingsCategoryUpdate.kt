@@ -4,8 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,12 +13,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.Switch
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.tv.ui.material.Snackbar
 import top.yogiczy.mytv.tv.ui.material.SnackbarType
 import top.yogiczy.mytv.tv.ui.screens.settings.SettingsViewModel
+import top.yogiczy.mytv.tv.ui.screens.update.UpdatePolicy
 import top.yogiczy.mytv.tv.ui.screens.update.UpdateViewModel
 
 @Composable
@@ -34,17 +34,12 @@ fun SettingsCategoryUpdate(
     val currentVersion = remember {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"
     }
-    var canInstallUpdates by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                context.packageManager.canRequestPackageInstalls()
-        )
-    }
-    val installPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) {
-        canInstallUpdates = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            context.packageManager.canRequestPackageInstalls()
+    val policy = UpdatePolicy(context.packageName, currentVersion)
+    var canInstallUpdates by remember { mutableStateOf(false) }
+    if (policy.canInstall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            canInstallUpdates = context.packageManager.canRequestPackageInstalls()
+        }
     }
 
     SettingsContentList(modifier) {
@@ -57,9 +52,14 @@ fun SettingsCategoryUpdate(
             SettingsListItem(
                 modifier = Modifier.focusRequester(it),
                 headlineContent = "更新通道",
-                supportingContent = "從官方 GitHub Release 接收 Android TV 更新",
+                supportingContent = if (policy.canInstall) "從 GitHub 檢查 Android TV 更新"
+                else "預覽版只供查看更新，無法安裝其他版本。",
                 trailingContent = channels[settingsViewModel.updateChannel] ?: "GitHub 正式版",
                 onSelected = {
+                    if (updateViewModel.isChecking || updateViewModel.isUpdating) {
+                        Snackbar.show("請等待更新檢查或下載完成")
+                        return@SettingsListItem
+                    }
                     val keys = channels.keys.toList()
                     val currentIndex = keys.indexOf(settingsViewModel.updateChannel).coerceAtLeast(0)
                     settingsViewModel.updateChannel = keys[(currentIndex + 1) % keys.size]
@@ -71,12 +71,16 @@ fun SettingsCategoryUpdate(
             SettingsListItem(
                 headlineContent = "檢查更新",
                 supportingContent = "目前版本 v$currentVersion",
-                trailingContent = if (updateViewModel.isChecking) "檢查中" else "立即檢查",
+                trailingContent = when {
+                    updateViewModel.isUpdating -> "下載中"
+                    updateViewModel.isChecking -> "檢查中"
+                    else -> "立即檢查"
+                },
                 onSelected = {
-                    if (!updateViewModel.isChecking) {
+                    if (!updateViewModel.isChecking && !updateViewModel.isUpdating) {
                         coroutineScope.launch {
                             val available = updateViewModel.checkUpdate(
-                                currentVersion = currentVersion,
+                                currentVersion = policy.comparisonVersion,
                                 channel = settingsViewModel.updateChannel,
                                 force = true,
                             )
@@ -87,7 +91,7 @@ fun SettingsCategoryUpdate(
                                     type = SnackbarType.ERROR,
                                 )
                                 else -> Snackbar.show(
-                                    "目前已是最新版本",
+                                    if (policy.canInstall) "目前已是最新版本" else "此通道暫無較新版本",
                                     type = SnackbarType.PRIMARY,
                                 )
                             }
@@ -97,21 +101,25 @@ fun SettingsCategoryUpdate(
             )
         }
 
-        item {
+        if (policy.canInstall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) item {
             SettingsListItem(
                 headlineContent = "安裝更新權限",
                 supportingContent = "Android TV 會在安裝前再次顯示系統確認",
                 trailingContent = if (canInstallUpdates) "已允許" else "需要設定",
                 onSelected = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canInstallUpdates) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         val intent = Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:${context.packageName}"),
                         )
                         try {
-                            installPermissionLauncher.launch(intent)
+                            context.startActivity(intent)
                         } catch (_: Exception) {
-                            installPermissionLauncher.launch(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                            } catch (_: Exception) {
+                                Snackbar.show("無法開啟安裝權限設定", type = SnackbarType.ERROR)
+                            }
                         }
                     }
                 },
@@ -121,10 +129,10 @@ fun SettingsCategoryUpdate(
         item {
             SettingsListItem(
                 headlineContent = "更新強提醒",
-                supportingContent = if (settingsViewModel.updateForceRemind) "發現新版時顯示完整更新畫面"
-                else "發現新版時顯示簡短通知",
+                supportingContent = if (settingsViewModel.updateForceRemind) "自動檢查發現新版時，彈出更新畫面"
+                else "自動檢查發現新版時，只顯示簡短通知",
                 trailingContent = {
-                    Switch(settingsViewModel.updateForceRemind, null)
+                    SettingsSwitch(settingsViewModel.updateForceRemind)
                 },
                 onSelected = {
                     settingsViewModel.updateForceRemind = !settingsViewModel.updateForceRemind

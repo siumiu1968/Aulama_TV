@@ -20,8 +20,6 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -304,17 +302,7 @@ fun Modifier.captureBackKey(onBackPressed: () -> Unit) = this.onPreviewKeyEvent 
     }
 }
 
-fun Modifier.customBackground() = background(
-    brush = Brush.linearGradient(
-        colors = listOf(
-            Color(0xFF07090C),
-            Color(0xFF101B22),
-            Color(0xFF18201F),
-            Color(0xFF24130F),
-            Color(0xFF07090C),
-        ),
-    )
-)
+fun Modifier.customBackground() = background(top.yogiczy.mytv.tv.ui.theme.TvInk)
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)

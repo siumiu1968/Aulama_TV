@@ -2,7 +2,7 @@ package top.yogiczy.mytv.tv.ui.screens.channelurl.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.LazyColumn
+import top.yogiczy.mytv.tv.ui.material.TvLazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -25,6 +25,7 @@ fun ChannelUrlItemList(
     modifier: Modifier = Modifier,
     urlListProvider: () -> ImmutableList<String> = { persistentListOf() },
     currentUrlProvider: () -> String = { "" },
+    qualityLabelProvider: (Int) -> String = { "" },
     priorityUrlsProvider: () -> List<String> = { emptyList() },
     entryFocusRequester: FocusRequester? = null,
     focusSelectedOnLaunch: Boolean = true,
@@ -44,16 +45,17 @@ fun ChannelUrlItemList(
             .collect { _ -> onUserAction() }
     }
 
-    LazyColumn(
+    TvLazyColumn(
         modifier = modifier,
         state = listState,
-        contentPadding = PaddingValues(vertical = 3.dp),
+        contentPadding = PaddingValues(vertical = 10.dp, horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         itemsIndexed(urlList) { index, url ->
             ChannelUrlItem(
                 urlProvider = { url },
                 urlIdxProvider = { index },
+                qualityLabel = qualityLabelProvider(index),
                 isSelectedProvider = { url == currentUrlProvider() },
                 priorityRankProvider = {
                     priorityUrls.indexOf(url).takeIf { it >= 0 }?.plus(1)

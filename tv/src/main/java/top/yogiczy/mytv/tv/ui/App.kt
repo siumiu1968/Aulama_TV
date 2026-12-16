@@ -1,5 +1,16 @@
 package top.yogiczy.mytv.tv.ui
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import top.yogiczy.mytv.tv.ui.material.LocalTvSounds
+import top.yogiczy.mytv.tv.ui.material.TvSounds
+import top.yogiczy.mytv.tv.ui.material.LocalAurora
+import top.yogiczy.mytv.tv.ui.material.AuroraScene
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -34,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.debounce
@@ -65,17 +75,27 @@ fun App(
         requestExternalStoragePermission()
     }
 
+    val view = LocalView.current
+    val sounds = remember(view) { runCatching { TvSounds(view.context.applicationContext) }.getOrNull() }
+    DisposableEffect(sounds, view) {
+        val systemClicks = view.isSoundEffectsEnabled
+        if (sounds != null) view.isSoundEffectsEnabled = false
+        onDispose {
+            view.isSoundEffectsEnabled = systemClicks
+            sounds?.release()
+        }
+    }
+
     val configuration = LocalConfiguration.current
     val doubleBackPressedExitState = rememberDoubleBackPressedExitState()
     var showDevicePairing by rememberSaveable { mutableStateOf(false) }
     var showLaunchBrand by remember { mutableStateOf(true) }
 
-    LaunchedEffect(Unit) {
-        delay(2000)
-        showLaunchBrand = false
-    }
+    var loadingChannels by remember { mutableStateOf(false) }
 
     CompositionLocalProvider(
+        LocalAurora provides remember { AuroraScene() },
+        LocalTvSounds provides sounds,
         LocalDensity provides Density(
             density = LocalDensity.current.density * when (settingsViewModel.uiDensityScaleRatio) {
                 0f -> configuration.screenWidthDp.toFloat() / 960
@@ -87,7 +107,10 @@ fun App(
             uiFocusOptimize = settingsViewModel.uiFocusOptimize,
         ),
     ) {
-        Box(modifier = modifier.fillMaxSize()) {
+        Box(modifier = modifier.fillMaxSize().onPreviewKeyEvent {
+            sounds?.key(it.nativeKeyEvent)
+            false
+        }) {
             PopupHandleableApplication {
                 if (settingsViewModel.appAgreementAgreed) {
                     if (showDevicePairing) {
@@ -97,6 +120,7 @@ fun App(
                         )
                     } else {
                         MainScreen(
+                            onLoadingVisible = { loadingChannels = it },
                             modifier = Modifier.fillMaxSize(),
                             onBackPressed = {
                                 if (doubleBackPressedExitState.allowExit) {
@@ -127,8 +151,13 @@ fun App(
             SnackbarUI()
             Visible({ settingsViewModel.debugShowLayoutGrids }) { PreviewWithLayoutGrids { } }
 
-            if (showLaunchBrand) {
-                AulamaBrandSplash()
+            // Keep one continuous opening while the channel list loads in parallel.
+            AnimatedVisibility(
+                visible = showLaunchBrand || loadingChannels,
+                enter = EnterTransition.None,
+                exit = fadeOut(tween(260)),
+            ) {
+                AulamaBrandSplash(onWritten = { showLaunchBrand = false })
             }
         }
     }
@@ -167,7 +196,7 @@ fun rememberDoubleBackPressedExitState(@IntRange(from = 0) resetSeconds: Int = 2
     remember { DoubleBackPressedExitState(resetSeconds = resetSeconds) }
         .also { LaunchedEffect(it) { it.observe() } }
 
-val ParentPadding = PaddingValues(vertical = 24.dp, horizontal = 58.dp)
+val ParentPadding = PaddingValues(vertical = 24.dp, horizontal = 40.dp)
 
 @Composable
 fun rememberChildPadding(direction: LayoutDirection = LocalLayoutDirection.current) =

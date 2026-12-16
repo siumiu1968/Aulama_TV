@@ -1,10 +1,10 @@
 package top.yogiczy.mytv.tv.ui.screens.channel.components
 
-import androidx.compose.foundation.background
+import android.graphics.Bitmap
+import coil.size.Size
+import coil.transform.Transformation
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,15 +12,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import kotlin.math.abs
 
 @Composable
 fun ChannelItemLogo(
@@ -44,8 +40,11 @@ fun ChannelItemLogo(
             modifier = modifier,
             model = ImageRequest.Builder(LocalContext.current)
                 .data(logo)
-                .crossfade(true)
+                .size(384, 240)
+                .transformations(TrimLogoPadding)
+                .crossfade(165)
                 .build(),
+            contentScale = ContentScale.Fit,
             contentDescription = null,
             onError = { isError = true }
         )
@@ -65,43 +64,38 @@ private fun ChannelItemLogoFallback(
             .uppercase()
     }
 
-    // 根據原始文本生成固定的背景色
-    val backgroundColor = remember(text) {
-        val colors = listOf(
-            Color(0xFFF44336), Color(0xFFE91E63), Color(0xFF9C27B0),
-            Color(0xFF673AB7), Color(0xFF3F51B5), Color(0xFF2196F3),
-            Color(0xFF03A9F4), Color(0xFF00BCD4), Color(0xFF009688),
-            Color(0xFF4CAF50), Color(0xFF8BC34A), Color(0xFFCDDC39),
-            Color(0xFFFFC107), Color(0xFFFF9800), Color(0xFFFF5722),
-            Color(0xFF795548), Color(0xFF607D8B)
-        )
-        colors[abs(text.hashCode()) % colors.size]
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Text(text = cleanText, style = MaterialTheme.typography.titleLarge)
     }
+}
 
-    // 外層 Box 佔用完整的佈局空間（由 modifier 定義）
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center
-    ) {
-        // 內層 Box 負責繪製圓形背景，並縮小至 60%
-        Box(
-            modifier = Modifier
-                .fillMaxHeight(0.8f)
-                .aspectRatio(1f) // 保持正方形比例
-                .background(
-                    color = backgroundColor,
-                    shape = CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = cleanText,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Black,
-                    fontSize = 20.sp,
-                    color = Color.White
-                )
-            )
+
+// Run once on Coil's decode dispatcher. Only transparent margins are dispensable.
+// The channel grid, classic list and info banner can reuse the same cached artwork.
+private object TrimLogoPadding : Transformation {
+    override val cacheKey = "tv-logo-trim-v1"
+
+    override suspend fun transform(input: Bitmap, size: Size): Bitmap {
+        if (!input.hasAlpha()) return input
+        val w = input.width
+        val h = input.height
+        val pixels = IntArray(w)
+        var left = w
+        var right = -1
+        var top = h
+        var bottom = -1
+        for (y in 0 until h) {
+            input.getPixels(pixels, 0, w, 0, y, w, 1)
+            val first = pixels.indexOfFirst { it ushr 24 >= 8 }
+            if (first < 0) continue
+            left = minOf(left, first)
+            right = maxOf(right, pixels.indexOfLast { it ushr 24 >= 8 })
+            top = minOf(top, y)
+            bottom = y
         }
+        if (right < left || bottom < top) return input
+        val x = maxOf(left - 2, 0)
+        val y = maxOf(top - 2, 0)
+        return Bitmap.createBitmap(input, x, y, minOf(right + 3, w) - x, minOf(bottom + 3, h) - y)
     }
 }

@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.tv.ui.screens.quickop
 
-import androidx.compose.foundation.BorderStroke
+import top.yogiczy.mytv.tv.ui.theme.tvPanel
+import top.yogiczy.mytv.tv.ui.material.TvAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.runtime.Composable
@@ -27,20 +27,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Border
-import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
-import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.core.data.entities.channel.Channel
 import top.yogiczy.mytv.core.data.entities.channel.ChannelList
@@ -62,8 +56,6 @@ import top.yogiczy.mytv.tv.ui.screens.quickop.components.QuickOpBtnList
 import top.yogiczy.mytv.tv.ui.screens.settings.SettingsViewModel
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
-import top.yogiczy.mytv.tv.ui.theme.aulamaFrostedPanel
-import top.yogiczy.mytv.tv.ui.theme.colors
 import top.yogiczy.mytv.tv.ui.tooling.PreviewWithLayoutGrids
 import top.yogiczy.mytv.tv.ui.utils.captureBackKey
 import top.yogiczy.mytv.tv.ui.utils.handleKeyEvents
@@ -98,11 +90,12 @@ fun QuickOpScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(
-                        Color.Black.copy(alpha = 0.04f),
-                        Color.Black.copy(alpha = 0.16f),
-                        Color.Black.copy(alpha = 0.48f),
-                    ),
+                    0f to Color(0xA0031424),
+                    0.28f to Color.Transparent,
+                    0.38f to Color(0x18031221),
+                    0.68f to Color(0x16051729),
+                    0.86f to Color(0xAA031426),
+                    1f to Color(0xDF021120),
                 ),
             ),
     ) {
@@ -148,15 +141,14 @@ private fun QuickOpScreenTop(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CompositionLocalProvider(
-            LocalTextStyle provides MaterialTheme.typography.titleLarge
+            LocalTextStyle provides MaterialTheme.typography.titleMedium
         ) {
             QuickOpScreeIptvSource()
         }
 
         Row(
             modifier = Modifier
-                .aulamaFrostedPanel(RoundedCornerShape(18.dp), opacity = 0.64f)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ChannelNumber(channelNumberProvider = channelNumberProvider)
@@ -185,50 +177,20 @@ fun QuickOpScreeIptvSource(
     val currentIptvSource = settingsViewModel.iptvSourceCurrent
 
     var isIptvSourceScreenVisible by remember { mutableStateOf(false) }
-    var isFocused by remember { mutableStateOf(false) }
     val popupManager = LocalPopupManager.current
     val focusRequester = remember { FocusRequester() }
 
-    val sourceShape = RoundedCornerShape(14.dp)
-
-    Surface(
-        modifier = modifier
-            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-            .focusRequester(focusRequester)
-            .handleKeyEvents(
-                onSelect = {
-                    popupManager.push(focusRequester, true)
-                    isIptvSourceScreenVisible = true
-                },
-            ),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = MaterialTheme.colors.surfaceContainerLow.copy(alpha = 0.64f),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            focusedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            focusedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
-        shape = ClickableSurfaceDefaults.shape(sourceShape),
-        border = ClickableSurfaceDefaults.border(
-            focusedBorder = Border(
-                border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                shape = sourceShape,
-            ),
-        ),
-        onClick = {
-            popupManager.push(focusRequester, true)
-            isIptvSourceScreenVisible = true
-        },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Default.SyncAlt, contentDescription = null)
-            Text(currentIptvSource.name)
-        }
+    val chooseSource = {
+        popupManager.push(focusRequester, true)
+        isIptvSourceScreenVisible = true
     }
+    TvAction(
+        text = currentIptvSource.name,
+        icon = Icons.Default.SyncAlt,
+        background = Color.Transparent,
+        modifier = modifier.focusRequester(focusRequester).handleKeyEvents(onSelect = chooseSource),
+        onClick = chooseSource,
+    )
 
     SimplePopup(
         visibleProvider = { isIptvSourceScreenVisible },
@@ -289,8 +251,8 @@ private fun QuickOpScreenBottom(
             ChannelInfo(
                 modifier = Modifier
                     .padding(start = childPadding.start, end = childPadding.end)
-                    .fillMaxWidth(0.68f)
-                    .aulamaFrostedPanel(RoundedCornerShape(18.dp), opacity = 0.64f)
+                    .fillMaxWidth(0.64f)
+                    .tvPanel()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 channelProvider = currentChannelProvider,
                 channelUrlIdxProvider = currentChannelUrlIdxProvider,

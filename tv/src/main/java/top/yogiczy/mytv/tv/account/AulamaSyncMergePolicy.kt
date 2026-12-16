@@ -146,6 +146,29 @@ internal object AulamaPlaybackPolicy {
         else -> "已改用直接連線"
     }
 
+    fun appendRelayBackups(
+        activeDirect: AulamaPlaybackCandidate?,
+        expectedUrl: String,
+        ranked: List<AulamaPlaybackCandidate>,
+        isSuperAdmin: Boolean,
+    ): List<AulamaPlaybackCandidate>? {
+        if (activeDirect?.transport != AulamaPlaybackTransport.DIRECT || activeDirect.url != expectedUrl) return null
+        return buildList {
+            add(activeDirect)
+            if (isSuperAdmin) addAll(ranked.filter { it.transport == AulamaPlaybackTransport.RELAY })
+        }.distinctBy { it.url }
+    }
+
+    const val STARTUP_PROBE_DELAY_MS = 2_500L
+
+    // The effective direct-only mode can rank a small number of backups if startup stalls.
+    fun startupProbeLimit(effectivePreference: String, firstFrame: Boolean, elapsedMs: Long): Int =
+        if (effectivePreference == DEFAULT_PREFERENCE_ID && !firstFrame && elapsedMs >= STARTUP_PROBE_DELAY_MS) 2 else 0
+
+    // Only an explicit direct preference should trigger a full rescan on recovery.
+    fun mayProbeDirect(preferenceId: String, isSuperAdmin: Boolean): Boolean =
+        isSuperAdmin && preferenceId == DEFAULT_PREFERENCE_ID
+
     fun allowedTransportIds(preferenceId: String, isSuperAdmin: Boolean): List<String> =
         if (isSuperAdmin) transportOrder(preferenceId) else listOf(DEFAULT_PREFERENCE_ID)
 

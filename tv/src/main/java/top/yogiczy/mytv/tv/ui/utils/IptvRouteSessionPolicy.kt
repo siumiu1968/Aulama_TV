@@ -11,6 +11,9 @@ internal class IptvRouteSessionPolicy {
         manualRouteIndex = index
     }
 
+    fun sourceOnTransportChange(currentIndex: Int, automatic: Boolean): Int? =
+        if (automatic) manualRouteIndex else currentIndex
+
     fun allowsSoftSwitch(currentIndex: Int): Boolean = currentIndex != manualRouteIndex
 
 }

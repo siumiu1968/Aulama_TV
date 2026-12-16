@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +30,6 @@ import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import top.yogiczy.mytv.core.data.entities.channel.ChannelGroupList
-import top.yogiczy.mytv.tv.ui.material.AulamaBrandSplash
 import top.yogiczy.mytv.tv.ui.material.Visible
 import top.yogiczy.mytv.tv.ui.rememberChildPadding
 import top.yogiczy.mytv.tv.ui.screens.main.components.MainContent
@@ -43,6 +43,7 @@ import top.yogiczy.mytv.tv.ui.utils.handleKeyEvents
 
 @Composable
 fun MainScreen(
+    onLoadingVisible: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onBackPressed: () -> Unit = {},
     mainViewModel: MainViewModel = viewModel(),
@@ -50,6 +51,10 @@ fun MainScreen(
 ) {
     val uiState by mainViewModel.uiState.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(settingsViewModel.epgEnable, settingsViewModel.epgSourceCurrent) {
+        mainViewModel.onGuideSettingsChanged()
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -71,11 +76,15 @@ fun MainScreen(
                 ChannelGroupList(s.channelGroupList.filter { it.name !in settingsViewModel.iptvChannelGroupHiddenList })
             },
             epgListProvider = { s.epgList },
+            epgLoading = s.epgLoading,
             onBackPressed = onBackPressed,
         )
 
         is MainUiState.Loading -> MainScreenSettingsWrapper(onBackPressed = onBackPressed) {
-            MainScreenLoading()
+            DisposableEffect(Unit) {
+                onLoadingVisible(true)
+                onDispose { onLoadingVisible(false) }
+            }
         }
 
         is MainUiState.Error -> MainScreenSettingsWrapper(onBackPressed = onBackPressed) {
@@ -124,23 +133,6 @@ fun MainScreenMessage(
 }
 
 @Composable
-private fun MainScreenLoading(
-    modifier: Modifier = Modifier,
-) {
-    AulamaBrandSplash(modifier = modifier)
-}
-
-@Preview(device = "id:Android TV (720p)")
-@Composable
-private fun MainScreenLoadingPreview() {
-    MyTVTheme {
-        PreviewWithLayoutGrids {
-            MainScreenLoading()
-        }
-    }
-}
-
-@Composable
 private fun MainScreenError(
     modifier: Modifier = Modifier,
     messageProvider: () -> String? = { null }
@@ -150,7 +142,7 @@ private fun MainScreenError(
     ) {
         MainScreenMessage(
             modifier = modifier,
-            title = { Text("加載失敗") },
+            title = { Text("無法載入頻道") },
             messageProvider = messageProvider
         )
     }
@@ -188,8 +180,7 @@ private fun MainScreenSettingsWrapper(
                 onLongSelect = { showSettings = true },
             ),
     ) {
-        content()
-
-        Visible({ showSettings }) { SettingsScreen() }
+        if (!showSettings) content()
+        Visible({ showSettings }) { SettingsScreen(onClose = { showSettings = false }) }
     }
 }

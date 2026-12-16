@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -173,15 +175,21 @@ internal class AulamaAccountManager(
         if (!signedIn.profile.isSuperAdmin) {
             return AulamaPlaybackPolicy.candidates(url, false, emptyList())
         }
-        val plan = runCatching {
+        val plan = try {
             withAccessToken { token ->
-                gateway.resolveRelayPlan(token, url, referrer, userAgent).also { candidates ->
-                    candidates.forEach { candidate ->
-                        AulamaPlaybackAuthorization.bind(candidate, token)
-                    }
-                }
+                val candidates = gateway.resolveRelayPlan(token, url, referrer, userAgent)
+                currentCoroutineContext().ensureActive()
+                // A cancelled request or a response from a previous login must not
+                // repopulate the authorization map after the session has changed.
+                if (accountOwnerId() != signedIn.profile.id || !isSuperAdmin()) return@withAccessToken emptyList()
+                candidates.forEach { AulamaPlaybackAuthorization.bind(it, token) }
+                candidates
             }.orEmpty()
-        }.getOrDefault(emptyList())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
         return AulamaPlaybackPolicy.candidates(url, true, plan)
     }
 

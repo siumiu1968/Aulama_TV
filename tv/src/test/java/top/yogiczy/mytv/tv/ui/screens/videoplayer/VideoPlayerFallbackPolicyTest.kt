@@ -9,6 +9,20 @@ import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackMode
 
 class VideoPlayerFallbackPolicyTest {
+    @Test fun softwareOverrideIsAppliedOnceAndNeverToUhd() {
+        val soft = IptvPlaybackMode.IJK_SOFTWARE
+        val hardware = IptvPlaybackMode.IJK
+        val media3 = IptvPlaybackMode.MEDIA3
+        assertEquals(soft, effectivePlaybackMode(hardware, ChannelQuality.FULL_HD, true))
+        assertEquals(hardware, effectivePlaybackMode(hardware, ChannelQuality.FULL_HD, false))
+        assertEquals(hardware, effectivePlaybackMode(soft, ChannelQuality.UHD_4K, true))
+        assertEquals(media3, effectivePlaybackMode(media3, ChannelQuality.FULL_HD, true))
+        val alternatives = playbackModeFallbackCandidates(ChannelQuality.FULL_HD, media3, 34)
+            .map { effectivePlaybackMode(it, ChannelQuality.FULL_HD, true) }
+            .filterNot { it in setOf(media3, soft) }
+        assertTrue(alternatives.isEmpty())
+    }
+
     @Test
     fun noMediaAtFirstFrameDeadlineMovesToBackupWithoutAnotherDecoderTimeout() {
         assertFalse(shouldTryFirstFrameDecoderFallback(ChannelQuality.FULL_HD, 0, 0))

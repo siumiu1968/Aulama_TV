@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -40,7 +42,8 @@ class MainViewModel : ViewModel() {
 
     private val webEpg = AulamaWebEpgRepository.create()
     private var lastEpgAttemptAt = 0L
-    private var epgRefreshing = false
+    private var epgJob: Job? = null
+    private var guideSettings = Configs.epgEnable to Configs.epgSourceCurrent
 
     init {
         init()
@@ -55,7 +58,7 @@ class MainViewModel : ViewModel() {
     fun init() {
         viewModelScope.launch {
             _uiState.value = MainUiState.Loading()
-            ChannelUtil.loadHybridWebViewUrlFromRemote(Constants.WEBVIEW_CHANNELS_URL)
+            epgJob?.cancel()
             refreshChannel()
             refreshEpg()
         }
@@ -136,7 +139,11 @@ class MainViewModel : ViewModel() {
 
     private suspend fun hybridChannel(channelGroupList: ChannelGroupList) =
         withContext(Dispatchers.Default) {
+            if (Constants.isAulamaManagedSource(Configs.iptvSourceCurrent)) return@withContext channelGroupList
             val hybridMode = Configs.iptvHybridMode
+            if (hybridMode != Configs.IptvHybridMode.DISABLE) {
+                ChannelUtil.loadHybridWebViewUrlFromRemote(Constants.WEBVIEW_CHANNELS_URL)
+            }
             return@withContext when (hybridMode) {
                 Configs.IptvHybridMode.DISABLE -> channelGroupList
                 Configs.IptvHybridMode.IPTV_FIRST -> {
@@ -166,37 +173,64 @@ class MainViewModel : ViewModel() {
             }
         }
 
-    private suspend fun refreshEpg() {
-        if (!Configs.epgEnable || epgRefreshing) return
+    fun onGuideSettingsChanged() {
+        val settings = Configs.epgEnable to Configs.epgSourceCurrent
+        if (settings == guideSettings) return
+        guideSettings = settings
+        epgJob?.cancel()
         val ready = _uiState.value as? MainUiState.Ready ?: return
-        epgRefreshing = true
-        lastEpgAttemptAt = System.currentTimeMillis()
-        try {
-            val epgList = loadEpgList(ready.channelGroupList)
-            publishEpg(ready.channelGroupList, epgList)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            // Keep usable programme data on transient failures; allow a retry on the same day.
-            Snackbar.show("節目單獲取失敗，稍後會重試", type = SnackbarType.ERROR)
-        } finally {
-            epgRefreshing = false
+        _uiState.value = ready.copy(epgList = EpgList(), epgLoading = false)
+        refreshEpg()
+    }
+
+    private fun refreshEpg() {
+        if (!Configs.epgEnable || epgJob?.isActive == true) return
+        val ready = _uiState.value as? MainUiState.Ready ?: return
+        epgJob = viewModelScope.launch {
+            _uiState.value = ready.copy(epgLoading = true)
+            lastEpgAttemptAt = System.currentTimeMillis()
+            try {
+                val epgList = loadEpgList(ready.channelGroupList)
+                if (isActive) publishEpg(ready.channelGroupList, epgList)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (!isActive) return@launch
+                // Keep usable programme data on transient failures; allow a retry on the same day.
+                Snackbar.show("節目單獲取失敗，稍後會重試", type = SnackbarType.ERROR)
+            } finally {
+                val latest = _uiState.value as? MainUiState.Ready
+                if (isActive && latest != null && latest.channelGroupList === ready.channelGroupList) {
+                    _uiState.value = latest.copy(epgLoading = false)
+                }
+            }
         }
     }
 
-    private fun publishEpg(groups: ChannelGroupList, epgList: EpgList) {
-        val ready = _uiState.value as? MainUiState.Ready ?: return
-        if (ready.channelGroupList !== groups || epgList.isEmpty()) return
-        EpgList.clearCache()
-        _uiState.value = ready.copy(epgList = EpgList.merge(epgList, ready.epgList))
+    private fun EpgList.withUpcomingProgrammes(): EpgList {
+        val now = System.currentTimeMillis()
+        return copy(value = filter { guide -> guide.programmeList.any { it.endAt > now } })
     }
 
-    private suspend fun loadEpgList(channelGroupList: ChannelGroupList): EpgList {
+    private fun publishEpg(groups: ChannelGroupList, epgList: EpgList, fillGapsOnly: Boolean = false) {
+        val ready = _uiState.value as? MainUiState.Ready ?: return
+        if (ready.channelGroupList !== groups || epgList.isEmpty()) return
+        val combined = if (fillGapsOnly) EpgList.merge(ready.epgList, epgList)
+            else EpgList.merge(epgList, ready.epgList)
+        if (combined.value != ready.epgList.value) _uiState.value = ready.copy(epgList = combined)
+    }
+
+    private suspend fun CoroutineScope.loadEpgList(channelGroupList: ChannelGroupList): EpgList {
+        val onAvailable: (EpgList) -> Unit = { list ->
+            val available = list.withUpcomingProgrammes()
+            launch { publishEpg(channelGroupList, available, fillGapsOnly = true) }
+        }
         val currentSource = Configs.epgSourceCurrent
         if (currentSource.url != Constants.EPG_SOURCE_TRADITIONAL.url) {
             return EpgRepository(currentSource).getEpgList(
                 filteredChannels = channelGroupList.channelList.map { it.epgName.ifBlank { it.name } },
                 refreshTimeThreshold = Configs.epgRefreshTimeThreshold,
+                onAvailable = onAvailable,
             )
         }
 
@@ -218,7 +252,7 @@ class MainViewModel : ViewModel() {
 
         return supervisorScope {
             val web = async {
-                webEpg.getEpgList(channelGroupList.channelList) { publishEpg(channelGroupList, it) }
+                webEpg.getEpgList(channelGroupList.channelList) { if (isActive) publishEpg(channelGroupList, it) }
             }
             val results = requests.map { (source, channels) ->
                 async {
@@ -226,6 +260,7 @@ class MainViewModel : ViewModel() {
                         EpgRepository(source).getEpgList(
                             filteredChannels = channels,
                             refreshTimeThreshold = Configs.epgRefreshTimeThreshold,
+                            onAvailable = onAvailable,
                         )
                     }.recoverCatching { error ->
                         if (error is CancellationException) throw error
@@ -237,14 +272,16 @@ class MainViewModel : ViewModel() {
                         EpgRepository(fallback).getEpgList(
                             filteredChannels = channels,
                             refreshTimeThreshold = Configs.epgRefreshTimeThreshold,
+                            onAvailable = onAvailable,
                         )
+                    }.map { it.withUpcomingProgrammes() }.onSuccess { list ->
+                        // Let each region populate empty channels as soon as it is ready.
+                        // The final merge below keeps the established web-first priority.
+                        if (isActive) publishEpg(channelGroupList, list, fillGapsOnly = true)
                     }
                 }
             }.awaitAll()
-            val now = System.currentTimeMillis()
-            val available = listOf(web.await()) + results.mapNotNull { it.getOrNull() }.map { list ->
-                list.copy(value = list.filter { guide -> guide.programmeList.any { it.endAt > now } })
-            }
+            val available = listOf(web.await()) + results.mapNotNull { it.getOrNull() }
             if (available.all { it.isEmpty() }) {
                 throw results.firstNotNullOfOrNull { it.exceptionOrNull() }
                     ?: IllegalStateException("節目單暫無最新內容")
@@ -261,5 +298,6 @@ sealed interface MainUiState {
     data class Ready(
         val channelGroupList: ChannelGroupList = ChannelGroupList(),
         val epgList: EpgList = EpgList(),
+        val epgLoading: Boolean = false,
     ) : MainUiState
 }

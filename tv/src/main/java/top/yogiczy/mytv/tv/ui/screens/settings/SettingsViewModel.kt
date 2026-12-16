@@ -19,13 +19,28 @@ import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.account.AulamaTvSync
 
 class SettingsViewModel : ViewModel() {
-    var onVideoPlayerTypeChanged: ((Configs.VideoPlayerType) -> Unit)? = null
     private var _appBootLaunch by mutableStateOf(Configs.appBootLaunch)
     var appBootLaunch: Boolean
         get() = _appBootLaunch
         set(value) {
             _appBootLaunch = value
             Configs.appBootLaunch = value
+        }
+
+    private var _appOpeningSound by mutableStateOf(Configs.appOpeningSound)
+    var appOpeningSound: Boolean
+        get() = _appOpeningSound
+        set(value) {
+            _appOpeningSound = value
+            Configs.appOpeningSound = value
+        }
+
+    private var _appControlSounds by mutableStateOf(Configs.appControlSounds)
+    var appControlSounds: Boolean
+        get() = _appControlSounds
+        set(value) {
+            _appControlSounds = value
+            Configs.appControlSounds = value
         }
 
     private var _appLastLatestVersion by mutableStateOf(Configs.appLastLatestVersion)
@@ -199,21 +214,12 @@ class SettingsViewModel : ViewModel() {
             Configs.iptvHybridMode = value
         }
         
-    private var _videoPlayerType by mutableStateOf(Configs.videoPlayerType)
-    var videoPlayerType: Configs.VideoPlayerType
-        get() = _videoPlayerType
-        set(value) {
-            _videoPlayerType = value
-            Configs.videoPlayerType = value
-            onVideoPlayerTypeChanged?.invoke(value)
-        }
+    var playerChoice by mutableStateOf(Configs.playerChoice)
+        private set
 
-    var videoPlayerTypeValue: Configs.VideoPlayerType = Configs.VideoPlayerType.MEDIA3
-        get() = videoPlayerType
-    
-    fun getVideoPlayerTypeLabel(type: Configs.VideoPlayerType): String = when (type) {
-        Configs.VideoPlayerType.IJK -> "IJK播放器"
-        Configs.VideoPlayerType.MEDIA3 -> "Media3播放器"
+    fun choosePlayer(choice: Configs.VideoPlayerType?) {
+        Configs.playerChoice = choice
+        playerChoice = choice
     }
 
     private var _epgEnable by mutableStateOf(Configs.epgEnable)
@@ -238,14 +244,6 @@ class SettingsViewModel : ViewModel() {
         set(value) {
             _epgSourceList = value
             Configs.epgSourceList = value
-        }
-
-    private var _epgRefreshTimeThreshold by mutableIntStateOf(Configs.epgRefreshTimeThreshold)
-    var epgRefreshTimeThreshold: Int
-        get() = _epgRefreshTimeThreshold
-        set(value) {
-            _epgRefreshTimeThreshold = value
-            Configs.epgRefreshTimeThreshold = value
         }
 
     private var _epgChannelReserveList by mutableStateOf(Configs.epgChannelReserveList)
@@ -417,6 +415,8 @@ class SettingsViewModel : ViewModel() {
 
     fun refresh() {
         _appBootLaunch = Configs.appBootLaunch
+        _appControlSounds = Configs.appControlSounds
+        _appOpeningSound = Configs.appOpeningSound
         _appLastLatestVersion = Configs.appLastLatestVersion
         _appAgreementAgreed = Configs.appAgreementAgreed
         _debugShowFps = Configs.debugShowFps
@@ -439,7 +439,6 @@ class SettingsViewModel : ViewModel() {
         _epgEnable = Configs.epgEnable
         _epgSourceCurrent = Configs.epgSourceCurrent
         _epgSourceList = Configs.epgSourceList
-        _epgRefreshTimeThreshold = Configs.epgRefreshTimeThreshold
         _epgChannelReserveList = Configs.epgChannelReserveList
         _uiShowEpgProgrammeProgress = Configs.uiShowEpgProgrammeProgress
         _uiShowEpgProgrammePermanentProgress = Configs.uiShowEpgProgrammePermanentProgress

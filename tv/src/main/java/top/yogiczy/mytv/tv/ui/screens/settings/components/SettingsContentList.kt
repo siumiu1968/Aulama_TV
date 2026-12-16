@@ -2,7 +2,7 @@ package top.yogiczy.mytv.tv.ui.screens.settings.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.LazyColumn
+import top.yogiczy.mytv.tv.ui.material.TvLazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -22,13 +22,14 @@ fun SettingsContentList(
     val childPadding = rememberChildPadding()
     val firstItemFocusRequester = remember { FocusRequester() }
 
-    LazyColumn(
+    TvLazyColumn(
+        lightweightEdges = true,
         modifier = modifier.ifElse(
             LocalSettings.current.uiFocusOptimize,
             Modifier.saveFocusRestorer { firstItemFocusRequester },
         ),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
-        contentPadding = PaddingValues(top = 2.dp, bottom = childPadding.bottom),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = childPadding.bottom),
     ) {
         content(firstItemFocusRequester)
     }

@@ -1,56 +1,47 @@
 package top.yogiczy.mytv.tv.ui.screens.settings.components
 
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRequester
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.Switch
+import androidx.compose.foundation.lazy.LazyListScope
 import top.yogiczy.mytv.tv.ui.screens.settings.SettingsViewModel
 
-@Composable
-fun SettingsCategoryDebug(
-    modifier: Modifier = Modifier,
-    settingsViewModel: SettingsViewModel = viewModel(),
+internal fun LazyListScope.playbackDiagnostics(
+    settingsViewModel: SettingsViewModel,
 ) {
-    SettingsContentList(modifier) {
-        item {
-            SettingsListItem(
-                modifier = Modifier.focusRequester(it),
-                headlineContent = "顯示FPS",
-                supportingContent = "在屏幕左上角顯示fps和柱狀圖",
-                trailingContent = {
-                    Switch(settingsViewModel.debugShowFps, null)
-                },
-                onSelected = {
-                    settingsViewModel.debugShowFps = !settingsViewModel.debugShowFps
-                },
-            )
-        }
+    item {
+        SettingsListItem(
+            headlineContent = "顯示介面幀率",
+            supportingContent = "在左上角顯示介面更新速度",
+            trailingContent = {
+                SettingsSwitch(settingsViewModel.debugShowFps)
+            },
+            onSelected = {
+                settingsViewModel.debugShowFps = !settingsViewModel.debugShowFps
+            },
+        )
+    }
 
-        item {
-            SettingsListItem(
-                headlineContent = "顯示播放器信息",
-                supportingContent = "顯示播放器詳細信息（編碼、解碼器、採樣率等）",
-                trailingContent = {
-                    Switch(settingsViewModel.debugShowVideoPlayerMetadata, null)
-                },
-                onSelected = {
-                    settingsViewModel.debugShowVideoPlayerMetadata =
-                        !settingsViewModel.debugShowVideoPlayerMetadata
-                },
-            )
-        }
+    item {
+        SettingsListItem(
+            headlineContent = "顯示播放資訊",
+            supportingContent = "顯示編碼、解碼器及取樣率",
+            trailingContent = {
+                SettingsSwitch(settingsViewModel.debugShowVideoPlayerMetadata)
+            },
+            onSelected = {
+                settingsViewModel.debugShowVideoPlayerMetadata =
+                    !settingsViewModel.debugShowVideoPlayerMetadata
+            },
+        )
+    }
 
-        item {
-            SettingsListItem(
-                headlineContent = "顯示佈局網格",
-                trailingContent = {
-                    Switch(settingsViewModel.debugShowLayoutGrids, null)
-                },
-                onSelected = {
-                    settingsViewModel.debugShowLayoutGrids = !settingsViewModel.debugShowLayoutGrids
-                },
-            )
-        }
+    if (settingsViewModel.debugShowLayoutGrids) item {
+        SettingsListItem(
+            headlineContent = "顯示佈局網格",
+            trailingContent = {
+                SettingsSwitch(settingsViewModel.debugShowLayoutGrids)
+            },
+            onSelected = {
+                settingsViewModel.debugShowLayoutGrids = !settingsViewModel.debugShowLayoutGrids
+            },
+        )
     }
 }

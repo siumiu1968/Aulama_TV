@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.core.data.utils.Globals
@@ -44,7 +46,8 @@ fun UpdateScreen(
     val coroutineScope = rememberCoroutineScope()
     val latestFile = remember { ApkUpdateCache.apkFile(Globals.cacheDir) }
     val packageInfo = remember { context.packageManager.getPackageInfo(context.packageName, 0) }
-    val currentVersion = packageInfo.versionName ?: "0.0.0"
+    val policy = UpdatePolicy(context.packageName, packageInfo.versionName ?: "0.0.0")
+    val currentVersion = policy.comparisonVersion
     var waitingForInstallPermission by remember { mutableStateOf(false) }
     var installAfterPermission by remember { mutableStateOf(false) }
     var pendingInstallerLaunch by remember { mutableStateOf(false) }
@@ -98,7 +101,16 @@ fun UpdateScreen(
     }
 
     LaunchedEffect(pendingInstallerLaunch, lifecycleOwner) {
-        if (!pendingInstallerLaunch) return@LaunchedEffect
+        if (!policy.canInstall || !pendingInstallerLaunch) return@LaunchedEffect
+        val targetPackage = withContext(Dispatchers.IO) {
+            runCatching { context.packageManager.getPackageArchiveInfo(latestFile.path, 0)?.packageName }
+                .getOrNull()
+        }
+        if (!policy.acceptsPackage(targetPackage)) {
+            pendingInstallerLaunch = false
+            updateViewModel.markInstallerLaunchFailed("安裝檔無效或不適用於此版本")
+            return@LaunchedEffect
+        }
         lifecycleOwner.lifecycle.currentStateFlow.first {
             it.isAtLeast(Lifecycle.State.RESUMED)
         }
@@ -130,7 +142,7 @@ fun UpdateScreen(
             updateViewModel.visible = true
         } else {
             Snackbar.show(
-                "發現新版本 v${updateViewModel.latestRelease.version}，可到設定的更新頁安裝",
+                "發現新版本 v${updateViewModel.latestRelease.version}，可到設定的更新頁查看",
                 type = SnackbarType.PRIMARY,
                 duration = 8_000,
             )
@@ -146,6 +158,7 @@ fun UpdateScreen(
                 .captureBackKey { updateViewModel.visible = false }
                 .pointerInput(Unit) { detectTapGestures { } },
             onDismissRequest = { updateViewModel.visible = false },
+            canInstall = policy.canInstall,
             releaseProvider = { updateViewModel.latestRelease },
             isUpdateAvailableProvider = { updateViewModel.isUpdateAvailable },
             isUpdatingProvider = { updateViewModel.isUpdating },
@@ -154,7 +167,7 @@ fun UpdateScreen(
             updateDownloadedProvider = { updateViewModel.updateDownloaded },
             installerLaunchedProvider = { updateViewModel.installerLaunched },
             onUpdateAndInstall = {
-                if (updateViewModel.isUpdating) return@UpdateContent
+                if (!policy.canInstall || updateViewModel.isUpdating) return@UpdateContent
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
                     context.packageManager.canRequestPackageInstalls()
                 ) {

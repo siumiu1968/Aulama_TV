@@ -330,7 +330,10 @@ internal object AulamaRelayPlanHttpPolicy {
 }
 
 internal object StrictAulamaHttpClient {
-    fun create(): OkHttpClient {
+    // Reuse the plan connection for playback without sharing account redirect or cookie policy.
+    private val transport by lazy { createTransport() }
+
+    private fun createTransport(): OkHttpClient {
         val trustManager = systemTrustManager()
         val sslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf<TrustManager>(trustManager), null)
@@ -346,6 +349,11 @@ internal object StrictAulamaHttpClient {
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    fun create(): OkHttpClient =
+        transport.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .addInterceptor { chain ->
@@ -356,6 +364,21 @@ internal object StrictAulamaHttpClient {
                 chain.proceed(chain.request())
             }
             .build()
+
+    fun relayBuilder(): OkHttpClient.Builder =
+        transport.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .addNetworkInterceptor { chain ->
+                // HLS child requests and redirect hops may target a different origin.
+                chain.proceed(relayRequest(chain.request()))
+            }
+
+    internal fun relayRequest(request: Request): Request {
+        if (request.header("Authorization") == null ||
+            AulamaSyncProtocol.isTrustedBearerTarget(request.url.toString())
+        ) return request
+        return request.newBuilder().removeHeader("Authorization").build()
     }
 
     private fun systemTrustManager(): X509TrustManager {

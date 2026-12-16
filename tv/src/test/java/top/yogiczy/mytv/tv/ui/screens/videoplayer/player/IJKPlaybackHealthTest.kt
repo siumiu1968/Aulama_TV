@@ -6,6 +6,90 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class IJKPlaybackHealthTest {
+    private fun growingQueue(at: Long) = IjkStartupVideo(10L + at / 40L, 1_000L + at, 0f, 0f)
+
+    private fun IjkStartupBuffering.cycle(at: Long, video: IjkStartupVideo? = growingQueue(at)): Boolean {
+        onStart()
+        return onEnd(at) { video }
+    }
+
+    @Test
+    fun prolongedAudioOnlyStartupNeedsAnIncreasingUnconsumedVideoQueue() {
+        val startup = IjkStartupBuffering()
+        for (i in 0L..80L) assertFalse(startup.cycle(i * 100))
+        startup.onAudio()
+        for (i in 0L..69L) assertFalse(startup.cycle(10_000 + i * 100))
+        assertTrue(startup.cycle(17_000))
+    }
+
+    @Test
+    fun slowerBufferingWithVerifiedBacklogAlsoRecovers() {
+        val startup = IjkStartupBuffering()
+        startup.onAudio()
+        for (i in 0L..22L) assertFalse(startup.cycle(i * 320))
+        assertTrue(startup.cycle(23L * 320))
+    }
+
+    @Test
+    fun observedLongStartsDoNotSwitchWithoutVideoBacklogEvidence() {
+        // Real startup traces: 91 cycles over ~13 s and 76 over ~7.6 s before video appeared.
+        for ((count, interval) in listOf(91 to 140L, 76 to 101L, 41 to 348L)) {
+            for (missing in listOf(null, IjkStartupVideo(0, 0, 0f, 0f), IjkStartupVideo(80, 3000, 0f, 0f))) {
+                val startup = IjkStartupBuffering()
+                startup.onAudio()
+                repeat(count) { assertFalse(startup.cycle(it * interval, missing)) }
+            }
+        }
+    }
+
+    @Test
+    fun anyVideoProgressOrUnknownDecoderStateKeepsNormalDeadline() {
+        for (signal in listOf(
+            growingQueue(4500).copy(decodeFps = 1f),
+            growingQueue(4500).copy(outputFps = 1f),
+            growingQueue(4500).copy(decodeFps = Float.NaN),
+            null,
+        )) {
+            val startup = IjkStartupBuffering()
+            startup.onAudio()
+            for (i in 0L..140L) {
+                val at = i * 100
+                assertFalse(startup.cycle(at, if (at == 4500L) signal else growingQueue(at)))
+            }
+        }
+    }
+
+    @Test
+    fun normalStartsSingleNetworkWaitAndDuplicateEndsDoNotPollCounters() {
+        val startup = IjkStartupBuffering()
+        startup.onAudio()
+        startup.onStart()
+        assertFalse(startup.onEnd(10_000) { error("one network wait") })
+        for (i in 0L..30L) {
+            startup.onStart()
+            assertFalse(startup.onEnd(10_100 + i * 100) { error("normal startup") })
+        }
+        assertFalse(startup.onEnd(18_000) { error("duplicate end") })
+    }
+
+    @Test
+    fun drainingQueueOrShallowBufferCannotBeAStuckDecoder() {
+        val startup = IjkStartupBuffering()
+        startup.onAudio()
+        for (i in 0L..140L) {
+            val at = i * 100
+            val video = if (i < 80) growingQueue(at).copy(queuedMs = 100L) else growingQueue(at % 2_000)
+            assertFalse(startup.cycle(at, video))
+        }
+    }
+
+    @Test
+    fun sparseRebuffersNeverQualifyAsStartupOscillation() {
+        val startup = IjkStartupBuffering()
+        startup.onAudio()
+        for (i in 0L..25L) assertFalse(startup.cycle(i * 600))
+    }
+
     @Test
     fun `very low output fps is unhealthy even while audio clock advances`() {
         assertTrue(

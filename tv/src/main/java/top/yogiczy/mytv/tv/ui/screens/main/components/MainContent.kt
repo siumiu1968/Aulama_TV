@@ -1,5 +1,13 @@
 package top.yogiczy.mytv.tv.ui.screens.main.components
 
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -101,6 +109,7 @@ fun MainContent(
     channelGroupListProvider: () -> ChannelGroupList = { ChannelGroupList() },
     filteredChannelGroupListProvider: () -> ChannelGroupList = { ChannelGroupList() },
     epgListProvider: () -> EpgList = { EpgList() },
+    epgLoading: Boolean = false,
     settingsViewModel: SettingsViewModel = viewModel(),
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -121,6 +130,11 @@ fun MainContent(
     val liveCaptionSession = remember { LiveCaptionSession() }
     val liveCaptionSessionState by liveCaptionSession.state.collectAsState()
     val accountState by AulamaAccount.manager.state.collectAsState()
+    val relayAccess = (accountState as? AulamaAccountState.SignedIn)?.profile?.isSuperAdmin == true
+    val relayOwner = (accountState as? AulamaAccountState.SignedIn)?.profile?.id?.takeIf { relayAccess }
+    LaunchedEffect(mainContentState, relayOwner) {
+        mainContentState.onRelayOwnerChanged(relayOwner)
+    }
     val selectedLiveCaptionMode = remember { mutableStateOf(Configs.liveCaptionMode) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val liveCaptionLifecycle = remember(lifecycleOwner) {
@@ -225,21 +239,26 @@ fun MainContent(
         }
     }
 
-    val hasBlockingOverlay = mainContentState.isChannelScreenVisible ||
+    val menuVisible = mainContentState.isChannelScreenVisible ||
         mainContentState.isSettingsScreenVisible ||
         mainContentState.isVideoPlayerControllerScreenVisible ||
         mainContentState.isQuickOpScreenVisible ||
         mainContentState.isEpgScreenVisible ||
         mainContentState.isChannelUrlScreenVisible ||
         mainContentState.isVideoPlayerDisplayModeScreenVisible ||
-        mainContentState.isLiveCaptionModeScreenVisible ||
-        videoPlayerState.hasTerminalRetry
+        mainContentState.isLiveCaptionModeScreenVisible
+    val hasBlockingOverlay = menuVisible || videoPlayerState.hasTerminalRetry
 
-    // 監聽生命週期：從後台回到前台時立即刷新當前頻道
     DisposableEffect(lifecycleOwner) {
+        // The initial channel is already prepared by MainContentState. An observer
+        // immediately receives ON_START on registration, even on a cold launch.
+        var wasStopped = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> mainContentState.refreshCurrentChannel()
+                Lifecycle.Event.ON_START -> {
+                    if (wasStopped) mainContentState.refreshCurrentChannel()
+                    wasStopped = false
+                }
                 Lifecycle.Event.ON_RESUME -> {
                     liveCaptionSession.stop()
                     liveCaptionLifecycle.value = reduceLiveCaptionLifecycle(
@@ -250,6 +269,7 @@ fun MainContent(
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP,
                 Lifecycle.Event.ON_DESTROY -> {
+                    if (event == Lifecycle.Event.ON_STOP) wasStopped = true
                     // Stop synchronously at the lifecycle boundary; the next RESUME must
                     // re-verify Media3's actual offset before opening a new WebSocket.
                     liveCaptionSession.stop()
@@ -268,7 +288,24 @@ fun MainContent(
         }
     }
 
-    val globalInputModifier = if (hasBlockingOverlay) {
+    val globalInputModifier = if (!menuVisible && videoPlayerState.hasTerminalRetry) {
+        Modifier.captureBackKey { mainContentState.isChannelScreenVisible = true }
+            .handleKeyEvents(
+                onUp = {
+                    if (settingsViewModel.iptvChannelChangeFlip) mainContentState.changeCurrentChannelToNext()
+                    else mainContentState.changeCurrentChannelToPrev()
+                },
+                onDown = {
+                    if (settingsViewModel.iptvChannelChangeFlip) mainContentState.changeCurrentChannelToPrev()
+                    else mainContentState.changeCurrentChannelToNext()
+                },
+                onSettings = { mainContentState.isQuickOpScreenVisible = true },
+                onNumber = {
+                    if (settingsViewModel.iptvChannelNoSelectEnable) channelNumberSelectState.input(it)
+                },
+                onLongRight = { mainContentState.isChannelUrlScreenVisible = true },
+            )
+    } else if (hasBlockingOverlay) {
         Modifier
     } else {
         Modifier
@@ -320,7 +357,9 @@ fun MainContent(
                 onLongLeft = { mainContentState.isEpgScreenVisible = true },
                 onLongRight = { mainContentState.isChannelUrlScreenVisible = true },
                 onLongDown = { mainContentState.isVideoPlayerControllerScreenVisible = true },
-                onNumber = { channelNumberSelectState.input(it) },
+                onNumber = {
+                    if (settingsViewModel.iptvChannelNoSelectEnable) channelNumberSelectState.input(it)
+                },
             )
             .handleDragGestures(
                 onSwipeDown = {
@@ -341,6 +380,11 @@ fun MainContent(
     ) {
         VideoPlayerScreen(
             state = videoPlayerState,
+            awaitingPicture = mainContentState.opening.awaitingPicture &&
+                !ChannelUtil.isHybridWebViewUrl(mainContentState.currentChannel.urlList[mainContentState.currentChannelUrlIdx]),
+            showStatus = !menuVisible,
+            settingsVisible = mainContentState.isSettingsScreenVisible,
+            onChooseChannel = { mainContentState.isChannelScreenVisible = true },
             showMetadataProvider = { settingsViewModel.debugShowVideoPlayerMetadata },
         )
 
@@ -365,8 +409,36 @@ fun MainContent(
         }
     }
 
+    // If picture arrives before the initial guide, give the viewer one chance
+    // to read the schedule without re-tuning or affecting the player.
+    val tuned = mainContentState.currentChannel
+    val liveGuide = settingsViewModel.epgEnable && mainContentState.currentPlaybackEpgProgramme == null
+    val guideReady = liveGuide && epgListProvider().match(tuned) != null
+    val guidePending = liveGuide && epgLoading && !guideReady
+    val pictureReady = videoPlayerState.hasRenderedFirstFrame || ChannelUtil.isHybridWebViewUrl(
+        tuned.urlList.getOrNull(mainContentState.currentChannelUrlIdx).orEmpty(),
+    )
+    var firstGuide by remember(tuned.id, tuned.name, liveGuide) {
+        mutableStateOf(liveGuide && (mainContentState.isTempChannelScreenVisible || guidePending))
+    }
+    var showFirstGuide by remember(tuned.id, tuned.name, liveGuide) { mutableStateOf(false) }
+    LaunchedEffect(tuned.id, tuned.name, liveGuide, pictureReady, guidePending) {
+        if (!firstGuide || !pictureReady || guidePending) return@LaunchedEffect
+        firstGuide = false
+        if (guideReady && !hasBlockingOverlay && channelNumberSelectState.channelNumber.isEmpty() &&
+            videoPlayerState.isPlaybackForeground
+        ) {
+            showFirstGuide = true
+            try {
+                delay(3500)
+            } finally {
+                showFirstGuide = false
+            }
+        }
+    }
+    val channelCardVisible = mainContentState.isTempChannelScreenVisible || showFirstGuide
     Visible({
-        !mainContentState.isTempChannelScreenVisible
+        !channelCardVisible
                 && !mainContentState.isChannelScreenVisible
                 && !mainContentState.isSettingsScreenVisible
                 && !mainContentState.isQuickOpScreenVisible
@@ -379,29 +451,28 @@ fun MainContent(
 
     ChannelNumberSelectScreen(channelNumberProvider = { channelNumberSelectState.channelNumber })
 
-    Visible({
-        mainContentState.isTempChannelScreenVisible
-                && !mainContentState.isChannelScreenVisible
-                && !mainContentState.isSettingsScreenVisible
-                && !mainContentState.isQuickOpScreenVisible
-                && !mainContentState.isEpgScreenVisible
-                && !mainContentState.isChannelUrlScreenVisible
-                && channelNumberSelectState.channelNumber.isEmpty()
-    }) {
+    AnimatedVisibility(
+        visible = channelCardVisible && !hasBlockingOverlay &&
+            channelNumberSelectState.channelNumber.isEmpty(),
+        enter = fadeIn(tween(160)) + slideInVertically(tween(220)) { it / 30 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 36 },
+    ) {
         ChannelTempScreen(
             channelProvider = { mainContentState.currentChannel },
             channelUrlIdxProvider = { mainContentState.currentChannelUrlIdx },
             channelNumberProvider = { filteredChannelGroupListProvider().channelIdx(mainContentState.currentChannel) + 1 },
             showChannelLogoProvider = { settingsViewModel.uiShowChannelLogo },
             recentEpgProgrammeProvider = {
-                epgListProvider().recentProgramme(mainContentState.currentChannel)
+                if (liveGuide) epgListProvider().recentProgramme(tuned) else null
             },
+            guideLoading = guidePending,
             currentPlaybackEpgProgrammeProvider = { mainContentState.currentPlaybackEpgProgramme },
             videoPlayerMetadataProvider = { videoPlayerState.metadata },
         )
     }
 
     PopupContent(
+        origin = TransformOrigin(0f, 0.5f),
         visibleProvider = { mainContentState.isEpgScreenVisible },
         onDismissRequest = { mainContentState.isEpgScreenVisible = false },
     ) {
@@ -436,10 +507,12 @@ fun MainContent(
     }
 
     PopupContent(
+        origin = TransformOrigin(1f, 0.5f),
         visibleProvider = { mainContentState.isChannelUrlScreenVisible },
         onDismissRequest = { mainContentState.isChannelUrlScreenVisible = false },
     ) {
         ChannelUrlScreen(
+            manualSelection = mainContentState.isManualRoute,
             channelProvider = { mainContentState.currentChannel },
             currentUrlProvider = { mainContentState.currentChannel.urlList[mainContentState.currentChannelUrlIdx] },
             isSuperAdminProvider = { AulamaAccount.manager.isSuperAdmin() },
@@ -470,6 +543,7 @@ fun MainContent(
     }
 
     PopupContent(
+        origin = TransformOrigin(0.5f, 1f),
         visibleProvider = { mainContentState.isVideoPlayerControllerScreenVisible },
         onDismissRequest = { mainContentState.isVideoPlayerControllerScreenVisible = false },
     ) {
@@ -506,6 +580,7 @@ fun MainContent(
     }
 
     PopupContent(
+        origin = TransformOrigin(1f, 0.5f),
         visibleProvider = { mainContentState.isVideoPlayerDisplayModeScreenVisible },
         onDismissRequest = { mainContentState.isVideoPlayerDisplayModeScreenVisible = false },
     ) {
@@ -522,6 +597,7 @@ fun MainContent(
     }
 
     PopupContent(
+        origin = TransformOrigin(0.5f, 1f),
         visibleProvider = { mainContentState.isQuickOpScreenVisible },
         onDismissRequest = { mainContentState.isQuickOpScreenVisible = false },
     ) {
@@ -573,6 +649,7 @@ fun MainContent(
     }
 
     PopupContent(
+        origin = TransformOrigin(1f, 0.5f),
         visibleProvider = { mainContentState.isLiveCaptionModeScreenVisible },
         onDismissRequest = { mainContentState.isLiveCaptionModeScreenVisible = false },
     ) {
@@ -594,6 +671,7 @@ fun MainContent(
     }
 
     PopupContent(
+        origin = TransformOrigin(0f, 0.5f),
         visibleProvider = { mainContentState.isChannelScreenVisible && !settingsViewModel.uiUseClassicPanelScreen },
         onDismissRequest = { mainContentState.isChannelScreenVisible = false },
     ) {
@@ -622,6 +700,7 @@ fun MainContent(
     }
 
     PopupContent(
+        origin = TransformOrigin(0f, 0.5f),
         visibleProvider = { mainContentState.isChannelScreenVisible && settingsViewModel.uiUseClassicPanelScreen },
         onDismissRequest = { mainContentState.isChannelScreenVisible = false },
     ) {
@@ -665,6 +744,7 @@ fun MainContent(
     }
 
     PopupContent(
+        origin = TransformOrigin(0.85f, 0.85f),
         visibleProvider = { mainContentState.isSettingsScreenVisible },
         onDismissRequest = { mainContentState.isSettingsScreenVisible = false },
     ) {

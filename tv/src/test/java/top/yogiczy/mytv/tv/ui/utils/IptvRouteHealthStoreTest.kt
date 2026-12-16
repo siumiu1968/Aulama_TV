@@ -318,6 +318,115 @@ class IptvRouteHealthStoreTest {
         assertEquals(true, IptvRouteHealthStore.shouldAutoSwitch(90.0, 10.0, true))
     }
 
+    @Test
+    fun coldOrVerySlowUhdStartsBehindHdUntilPlaybackProvesItself() {
+        val routes = listOf(
+            route("4k", ChannelQuality.UHD_4K, 0),
+            route("720", ChannelQuality.HD, 1),
+            route("1080", ChannelQuality.FULL_HD, 2),
+        )
+        fun order(records: Map<String, IptvRouteHealth>) =
+            IptvRouteHealthStore.rankedIndices(routes, records, now, supports4k = true)
+        val slow = successfulHealth(8, 12_000)
+        assertEquals(listOf(2, 1, 0), order(emptyMap()))
+        assertEquals(listOf(2, 1, 0), order(mapOf("4k" to slow)))
+        assertEquals(0, order(mapOf("4k" to slow.copy(lastStableAt = now - 1000))).first())
+        assertEquals(0, order(mapOf("4k" to successfulHealth(1, 3000))).first())
+        val failed = IptvRouteHealth(lastFailureAt = now - 1000, consecutiveFailures = 1, failureCount = 1)
+        assertEquals(0, order(mapOf("720" to failed, "1080" to failed)).first())
+    }
+
+    @Test
+    fun stableDirectCanSkipTheRelayWaitOnlyOnTheMatchingNetwork() {
+        val route = route("https://example.test/news", ChannelQuality.FULL_HD, 0)
+        val wifi = IptvNetworkScope.WIFI
+        val ids = listOf("direct", "hk_relay")
+        fun wins(records: Map<String, IptvRouteHealth>, network: IptvNetworkScope = wifi) =
+            IptvRouteHealthStore.prefersStableDirect(route, ids, records, network, true, now)
+        val direct = IptvRouteHealthStore.scopedCandidateKey(route.url, "direct", wifi)
+        val hk = IptvRouteHealthStore.scopedCandidateKey(route.url, "hk_relay", wifi)
+        val brief = successfulHealth(2, 1200)
+        val stable = brief.copy(lastStableAt = now - 1000)
+        assertFalse(wins(emptyMap()))
+        assertFalse(wins(mapOf(direct to brief)))
+        assertTrue(wins(mapOf(direct to stable, hk to brief)))
+        assertFalse(wins(mapOf(direct to stable), IptvNetworkScope.VPN))
+        assertFalse(wins(mapOf(direct to stable, hk to stable.copy(successCount = 50, averageStartupMs = 100))))
+        assertFalse(wins(mapOf(direct to stable.copy(lastBufferIssueAt = now - 500))))
+    }
+
+    @Test
+    fun cachedDecoderAndVersionThreeKeysStayCompatible() {
+        val url = "https://example.test/news.m3u8"
+        val expected = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(url.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+        assertEquals("v3|wifi|direct|$expected",
+            IptvRouteHealthStore.scopedCandidateKey(url, "direct", IptvNetworkScope.WIFI))
+        assertEquals(IptvPlaybackMode.IJK, IptvRouteHealthStore.learnedMode(IptvRouteHealth(preferredPlaybackMode = "IJK")))
+        assertNull(IptvRouteHealthStore.learnedMode(IptvRouteHealth(preferredPlaybackMode = "old")))
+        assertNull(IptvRouteHealthStore.learnedMode(null))
+    }
+
+    @Test
+    fun freshStallsOverrideOldSuccessUntilRecovery() {
+        val routes = listOf(route("fast", ChannelQuality.FULL_HD, 0), route("light", ChannelQuality.HD, 1))
+        val issue = successfulHealth(60, 600).copy(
+            lastStableAt = now - 3_000L, lastBufferIssueAt = now - 500L,
+        )
+        fun pick(h: IptvRouteHealth) = IptvRouteHealthStore.rankedIndices(routes, mapOf("fast" to h), now).first()
+        assertEquals(1, pick(issue))
+        assertEquals(0, pick(issue.copy(stableWatchSinceBufferIssueMs = 60_000L)))
+        assertEquals(0, pick(issue.copy(lastBufferIssueAt = now - BUFFER_ISSUE_PROFILE_EXPIRY_MS - 1)))
+    }
+
+    @Test
+    fun adaptiveStartPreservesTheLearnedDecoderAndUserPreferences() {
+        val store = IptvRouteHealthStore
+        assertEquals(IptvPlaybackMode.MEDIA3, store.initialLiveMode(null, true, false, 34))
+        assertEquals(IptvPlaybackMode.MEDIA3, store.initialLiveMode(null, true, false, 34, previousAttempt = IptvPlaybackMode.IJK))
+        assertEquals(IptvPlaybackMode.IJK, store.initialLiveMode(null, true, false, 34, previousAttempt = IptvPlaybackMode.MEDIA3))
+        assertNull(store.initialLiveMode(null, true, true, 34, previousAttempt = IptvPlaybackMode.MEDIA3))
+        assertNull(store.initialLiveMode(null, false, false, 34, previousAttempt = IptvPlaybackMode.MEDIA3))
+        assertNull(store.initialLiveMode(null, true, true, 34))
+        assertNull(store.initialLiveMode(null, false, false, 34))
+        assertNull(store.initialLiveMode(null, true, false, 23))
+        for (mode in IptvPlaybackMode.values()) {
+            val learned = IptvRouteHealth(preferredPlaybackMode = mode.name)
+            assertEquals(mode, store.initialLiveMode(learned, true, false, 34))
+            assertNull(store.initialLiveMode(learned, true, true, 34))
+            assertEquals(IptvPlaybackMode.IJK, store.initialLiveMode(learned, true, false, 34, previousAttempt = IptvPlaybackMode.MEDIA3))
+            assertEquals(IptvPlaybackMode.MEDIA3, store.initialLiveMode(learned, true, false, 34, previousAttempt = IptvPlaybackMode.IJK))
+        }
+    }
+
+    @Test fun sameChannelLearnsDifferentWinnersOnTwoNetworksAndRecoversAfterFailure() {
+        val routes = listOf(route("https://example.org/a", ChannelQuality.FULL_HD, 0),
+            route("https://example.org/b", ChannelQuality.HD, 1))
+        val wifi = IptvNetworkScope.WIFI
+        val wired = IptvNetworkScope.ETHERNET
+        fun key(i: Int, scope: IptvNetworkScope) =
+            IptvRouteHealthStore.scopedCandidateKey(routes[i].url, "direct", scope)
+        val stable = successfulHealth(3, 1800).copy(lastStableAt = now - 3_000)
+        val history = mutableMapOf(key(1, wifi) to stable, key(0, wired) to stable)
+        fun pick(scope: IptvNetworkScope) = IptvRouteHealthStore.rankedIndices(
+            routes, history, now, networkScope = scope,
+        ).first()
+        assertEquals(1, pick(wifi))
+        assertEquals(0, pick(wired))
+        history[key(1, wifi)] = stable.copy(lastBufferIssueAt = now - 100)
+        assertEquals(0, pick(wifi))
+        history[key(1, wifi)] = stable.copy(lastBufferIssueAt = now - 70_000, stableWatchSinceBufferIssueMs = 60_000)
+        assertEquals(1, pick(wifi))
+    }
+
+    @Test fun badBufferHistoryCanRecoverButBriefStartsDoNotEraseIt() {
+        val store = IptvRouteHealthStore
+        assertNull(store.recoveredBufferRatio(null, 60_000L, 60_000L))
+        assertEquals(.20, store.recoveredBufferRatio(.20, 60_000L, 1_500L)!!, .0001)
+        assertEquals(.20, store.recoveredBufferRatio(.20, 45_000L, 90_000L)!!, .0001)
+        assertEquals(.144, store.recoveredBufferRatio(.20, 60_000L, 60_000L)!!, .0001)
+    }
+
     private fun route(url: String, quality: ChannelQuality, sourceOrder: Int) = ChannelRoute(
         url = url,
         quality = quality,

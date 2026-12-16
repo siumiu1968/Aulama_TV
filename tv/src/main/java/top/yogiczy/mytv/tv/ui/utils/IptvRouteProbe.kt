@@ -1,5 +1,7 @@
 package top.yogiczy.mytv.tv.ui.utils
 
+import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -64,22 +66,29 @@ internal object IptvRouteProbe {
             .build()
     }
 
+    // Keep the original indices even when preflight checks only the next few backups.
     suspend fun probeAll(
         routes: List<ChannelRoute>,
         excludedUrls: Set<String> = emptySet(),
+        indices: List<Int> = routes.indices.toList(),
+        stillNeeded: (Int) -> Boolean = { true },
+        onResult: (IptvRouteProbeResult) -> Unit = {},
     ): List<IptvRouteProbeResult> = coroutineScope {
         val semaphore = Semaphore(MAX_CONCURRENT_PROBES)
-        routes.withIndex()
-            .filter { it.value.url !in excludedUrls }
-            .distinctBy { it.value.url to it.value.requestHeaders }
-            .map { (index, route) ->
-            async(Dispatchers.IO) {
-                semaphore.withPermit {
-                    currentCoroutineContext().ensureActive()
-                    probe(index, route)
+        indices.filter { it in routes.indices && routes[it].url !in excludedUrls }
+            .distinctBy { routes[it].url to routes[it].requestHeaders }
+            .map { index ->
+                // Check the live cursor and publish results on the caller's dispatcher.
+                async {
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        if (!stillNeeded(index)) return@withPermit null
+                        val result = withContext(Dispatchers.IO) { probe(index, routes[index]) }
+                        if (stillNeeded(index)) onResult(result)
+                        result
+                    }
                 }
-            }
-        }.awaitAll()
+            }.awaitAll().filterNotNull()
     }
 
     private suspend fun probe(index: Int, route: ChannelRoute): IptvRouteProbeResult {
@@ -351,14 +360,17 @@ internal fun reorderUnattemptedRoutesByProbe(
     learnedScores: Map<Int, Double> = emptyMap(),
     supports4k: Boolean = true,
     priorityUrls: List<String> = emptyList(),
+    manualRouteIndex: Int? = null,
 ): List<Int> {
     if (attemptOrder.isEmpty() || currentCursor !in attemptOrder.indices) return attemptOrder
     val priorityRank = priorityUrls.withIndex().associate { it.value to it.index }
     val resultByIndex = results.associateBy(IptvRouteProbeResult::routeIndex)
     val sourceRank = attemptOrder.withIndex().associate { (rank, index) -> index to rank }
     val prefix = attemptOrder.take(currentCursor + 1)
+    val manualFourK = manualRouteIndex?.let { routes.getOrNull(it)?.quality } == ChannelQuality.UHD_4K
     val tail = attemptOrder.drop(currentCursor + 1).sortedWith(
-        compareBy<Int> { priorityRank[routes[it].url] ?: Int.MAX_VALUE }.then(
+        compareBy<Int> { manualFourK && routes[it].quality != ChannelQuality.UHD_4K }
+            .thenBy { priorityRank[routes[it].url] ?: Int.MAX_VALUE }.then(
             liveProbeComparator(routes, resultByIndex, learnedScores, sourceRank, supports4k),
         ),
     )

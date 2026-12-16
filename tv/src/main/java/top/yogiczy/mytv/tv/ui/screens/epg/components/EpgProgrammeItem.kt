@@ -1,16 +1,23 @@
 package top.yogiczy.mytv.tv.ui.screens.epg.components
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import top.yogiczy.mytv.tv.ui.theme.TvRowShape
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.focusable
+import top.yogiczy.mytv.tv.ui.theme.tvListColors
+import top.yogiczy.mytv.tv.ui.theme.TvText
+import top.yogiczy.mytv.tv.ui.theme.TvProgress
+import top.yogiczy.mytv.tv.ui.theme.TvLive
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,11 +26,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.MaterialTheme
@@ -31,16 +36,12 @@ import androidx.tv.material3.Text
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme.Companion.progress
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
-import top.yogiczy.mytv.tv.ui.theme.AulamaTvBlue
-import top.yogiczy.mytv.tv.ui.theme.AulamaTvCyan
-import top.yogiczy.mytv.tv.ui.theme.AulamaTvOrange
 import top.yogiczy.mytv.tv.ui.utils.focusOnLaunchedSaveable
 import top.yogiczy.mytv.tv.ui.utils.handleKeyEvents
 import top.yogiczy.mytv.tv.ui.utils.ifElse
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
-import kotlin.math.roundToInt
 
 @Composable
 fun EpgProgrammeItem(
@@ -55,6 +56,11 @@ fun EpgProgrammeItem(
     focusOnLive: Boolean = true,
 ) {
     val programme = epgProgrammeProvider()
+    if (programme == EpgProgramme.EMPTY) {
+        Text("暫時未有節目表", modifier = modifier.padding(16.dp).focusable(),
+            style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
     val timeFormat = remember {
         SimpleDateFormat("HH:mm", Locale.TRADITIONAL_CHINESE).apply {
             timeZone = TimeZone.getTimeZone("Asia/Hong_Kong")
@@ -67,53 +73,37 @@ fun EpgProgrammeItem(
 
     var isFocused by remember { mutableStateOf(false) }
 
-    val itemShape = RoundedCornerShape(6.dp)
-    Box(modifier = Modifier.height(76.dp)) {
+    val itemShape = TvRowShape
+    val activate: () -> Unit = {
+        if (programme.endAt < currentTime && supportPlaybackProvider()) onPlayback()
+        else if (programme.startAt > currentTime) onReserve()
+    }
+    Box(modifier = Modifier.heightIn(min = 68.dp).tvFocusLift(0.016f).clip(itemShape)) {
         ListItem(
             modifier = modifier
                 .fillMaxWidth()
-                .height(76.dp)
+                .heightIn(min = 68.dp)
                 .ifElse(isLive && focusOnLive, Modifier.focusOnLaunchedSaveable())
                 .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-                .handleKeyEvents(
-                    onSelect = {
-                        if (programme.endAt < currentTime && supportPlaybackProvider()) onPlayback()
-                        else if (programme.startAt > currentTime) onReserve()
-                    }
-                ),
+                .handleKeyEvents(onSelect = activate),
             shape = ListItemDefaults.shape(shape = itemShape),
-            colors = ListItemDefaults.colors(
-                containerColor = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                focusedContainerColor = AulamaTvBlue.copy(alpha = 0.82f),
-                focusedContentColor = Color.White,
-                selectedContainerColor = AulamaTvCyan.copy(alpha = 0.16f),
-                selectedContentColor = MaterialTheme.colorScheme.onSurface,
-                focusedSelectedContainerColor = AulamaTvBlue.copy(alpha = 0.88f),
-                focusedSelectedContentColor = Color.White,
-            ),
-            scale = ListItemDefaults.scale(focusedScale = 1.01f),
-            border = ListItemDefaults.border(
-                focusedBorder = Border(
-                    border = BorderStroke(2.dp, AulamaTvCyan),
-                    shape = itemShape,
-                ),
-            ),
-            selected = isPlayback,
-            onClick = {},
+            colors = tvListColors(),
+            scale = ListItemDefaults.scale(focusedScale = 1f),
+            selected = isPlayback || isLive,
+            onClick = activate,
             leadingContent = {
                 Column(
-                    modifier = Modifier.width(78.dp),
+                    modifier = Modifier.width(50.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    ProgrammeTime("開始", timeFormat.format(programme.startAt), isFocused)
-                    ProgrammeTime("結束", timeFormat.format(programme.endAt), isFocused)
+                    Text(timeFormat.format(programme.startAt), style = MaterialTheme.typography.titleSmall)
+                    Text(timeFormat.format(programme.endAt), style = MaterialTheme.typography.bodySmall)
                 }
             },
             headlineContent = {
                 Text(
                     text = programme.title.ifBlank { "未命名節目" },
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -125,7 +115,6 @@ fun EpgProgrammeItem(
                     isPast = programme.endAt < currentTime,
                     supportsPlayback = supportPlaybackProvider(),
                     hasReserved = hasReservedProvider(),
-                    progress = liveProgress,
                     isFocused = isFocused,
                 )
             },
@@ -135,28 +124,12 @@ fun EpgProgrammeItem(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
+                    .padding(horizontal = 14.dp, vertical = 3.dp)
                     .fillMaxWidth(liveProgress)
-                    .height(4.dp)
-                    .background(AulamaTvOrange, RoundedCornerShape(bottomStart = 6.dp)),
+                    .height(2.dp)
+                    .background(if (isFocused) TvText else TvProgress, CircleShape),
             )
         }
-    }
-}
-
-@Composable
-private fun ProgrammeTime(label: String, time: String, isFocused: Boolean) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isFocused) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-        Text(
-            text = time,
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-        )
     }
 }
 
@@ -167,22 +140,21 @@ private fun ProgrammeStatus(
     isPast: Boolean,
     supportsPlayback: Boolean,
     hasReserved: Boolean,
-    progress: Float,
     isFocused: Boolean,
 ) {
-    val statusColor = if (isFocused) Color.White else when {
-        isLive -> AulamaTvOrange
-        isPlayback -> AulamaTvCyan
+    val statusColor = if (isFocused) TvText else when {
+        isLive -> TvLive
+        isPlayback -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Column(
-        modifier = Modifier.width(88.dp),
+        modifier = Modifier.width(56.dp),
         horizontalAlignment = Alignment.End,
     ) {
         Text(
             text = when {
-                isPlayback && isLive -> "直播播放中"
-                isPlayback -> "正在回放"
+                isPlayback && isLive -> "直播中"
+                isPlayback -> "回放中"
                 isLive -> "直播中"
                 isPast && supportsPlayback -> "可回放"
                 !isPast && hasReserved -> "已預約"
@@ -194,14 +166,7 @@ private fun ProgrammeStatus(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (isLive) {
-            Text(
-                text = "進度 ${(progress * 100).roundToInt()}%",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isFocused) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
+
     }
 }
 

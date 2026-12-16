@@ -1,9 +1,50 @@
 package top.yogiczy.mytv.tv.account
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AulamaSyncMergePolicyTest {
+    @Test
+    fun slowDirectStartupCanProbeTwoBackupsOnlyUntilFirstFrame() {
+        assertEquals(0, AulamaPlaybackPolicy.startupProbeLimit("direct", false, 2_499))
+        assertEquals(2, AulamaPlaybackPolicy.startupProbeLimit("direct", false, 2_500))
+        assertEquals(0, AulamaPlaybackPolicy.startupProbeLimit("direct", true, 10_000))
+        assertEquals(0, AulamaPlaybackPolicy.startupProbeLimit("auto", false, 10_000))
+        assertEquals(0, AulamaPlaybackPolicy.startupProbeLimit("hk_relay", false, 10_000))
+    }
+
+    @Test
+    fun forcedDirectDoesNotTriggerFullRescans() {
+        for (preference in listOf("auto", "direct", "hk_relay")) {
+            assertEquals(false, AulamaPlaybackPolicy.mayProbeDirect(preference, false))
+        }
+        assertEquals(false, AulamaPlaybackPolicy.mayProbeDirect("auto", true))
+        assertEquals(false, AulamaPlaybackPolicy.mayProbeDirect("hk_relay", true))
+        assertEquals(true, AulamaPlaybackPolicy.mayProbeDirect("direct", true))
+    }
+
+    @Test
+    fun latePlanOnlyAddsAuthorizedBackupsAfterThePlayingDirectSource() {
+        val playing = AulamaPlaybackPolicy.candidates("https://example.test/play", false, emptyList()).single()
+        val relay = playing.copy(id = "hk_relay", transport = AulamaPlaybackTransport.RELAY,
+            url = "https://example.test/backup")
+        val fresh = listOf(relay, playing.copy(url = "https://example.test/other"), relay)
+        assertEquals(listOf(playing, relay), AulamaPlaybackPolicy.appendRelayBackups(playing, playing.url, fresh, true))
+        assertEquals(listOf(playing), AulamaPlaybackPolicy.appendRelayBackups(playing, playing.url, fresh, false))
+        assertEquals(listOf(playing), AulamaPlaybackPolicy.appendRelayBackups(playing, playing.url, emptyList(), true))
+    }
+
+    @Test
+    fun stalePlanCannotReplaceTheCurrentChannelOrTransport() {
+        val direct = AulamaPlaybackPolicy.candidates("https://example.test/news", false, emptyList()).single()
+        val relay = direct.copy(id = "hk_relay", transport = AulamaPlaybackTransport.RELAY)
+        val plan = listOf(relay)
+        assertNull(AulamaPlaybackPolicy.appendRelayBackups(direct, "https://example.test/old", plan, true))
+        assertNull(AulamaPlaybackPolicy.appendRelayBackups(relay, direct.url, plan, true))
+        assertNull(AulamaPlaybackPolicy.appendRelayBackups(null, direct.url, plan, true))
+    }
+
     @Test
     fun `automatic transport keeps direct first and includes every website relay`() {
         val candidates = listOf("jp_relay", "direct", "sg_relay", "hk_relay").map { id ->

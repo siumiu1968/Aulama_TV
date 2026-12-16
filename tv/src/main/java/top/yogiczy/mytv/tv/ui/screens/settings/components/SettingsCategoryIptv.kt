@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.tv.ui.screens.settings.components
 
+import top.yogiczy.mytv.core.data.utils.Constants
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
@@ -14,7 +15,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.Switch
 import androidx.tv.material3.Text
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.launch
@@ -40,15 +40,17 @@ fun SettingsCategoryIptv(
     channelGroupListProvider: () -> ChannelGroupList = { ChannelGroupList() },
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val source = settingsViewModel.iptvSourceCurrent
+    val managed = Constants.isAulamaManagedSource(source)
 
     SettingsContentList(modifier) {
         item {
             SettingsListItem(
                 modifier = Modifier.focusRequester(it),
                 headlineContent = "數字選台",
-                supportingContent = "通過數字選擇頻道",
+                supportingContent = "用遙控器數字鍵直接轉台",
                 trailingContent = {
-                    Switch(settingsViewModel.iptvChannelNoSelectEnable, null)
+                    SettingsSwitch(settingsViewModel.iptvChannelNoSelectEnable)
                 },
                 onSelected = {
                     settingsViewModel.iptvChannelNoSelectEnable =
@@ -59,11 +61,11 @@ fun SettingsCategoryIptv(
 
         item {
             SettingsListItem(
-                headlineContent = "換台反轉",
-                supportingContent = if (settingsViewModel.iptvChannelChangeFlip) "方向鍵上：下一個頻道；方向鍵下：上一個頻道"
-                else "方向鍵上：上一個頻道；方向鍵下：下一個頻道",
+                headlineContent = "反轉上下鍵",
+                supportingContent = if (settingsViewModel.iptvChannelChangeFlip) "上鍵轉下一台，下鍵轉上一台"
+                else "上鍵轉上一台，下鍵轉下一台",
                 trailingContent = {
-                    Switch(settingsViewModel.iptvChannelChangeFlip, null)
+                    SettingsSwitch(settingsViewModel.iptvChannelChangeFlip)
                 },
                 onSelected = {
                     settingsViewModel.iptvChannelChangeFlip =
@@ -72,49 +74,7 @@ fun SettingsCategoryIptv(
             )
         }
 
-        item {
-            val popupManager = LocalPopupManager.current
-            val focusRequester = remember { FocusRequester() }
-            var visible by remember { mutableStateOf(false) }
-
-            SettingsListItem(
-                modifier = Modifier.focusRequester(focusRequester),
-                headlineContent = "直播源緩存時間",
-                trailingContent = when (settingsViewModel.iptvSourceCacheTime) {
-                    0L -> "不緩存"
-                    Long.MAX_VALUE -> "永久"
-                    else -> settingsViewModel.iptvSourceCacheTime.humanizeMs()
-                },
-                onSelected = {
-                    popupManager.push(focusRequester, true)
-                    visible = true
-                },
-                remoteConfig = true,
-            )
-
-            SelectDialog(
-                visibleProvider = { visible },
-                onDismissRequest = { visible = false },
-                title = "直播源緩存時間",
-                currentDataProvider = { settingsViewModel.iptvSourceCacheTime },
-                dataListProvider = {
-                    (0..<24).map { it * 1000L * 60 * 60 }
-                        .plus((1..15).map { it * 1000L * 60 * 60 * 24 })
-                        .plus(listOf(Long.MAX_VALUE))
-                },
-                dataText = {
-                    when (it) {
-                        0L -> "不緩存"
-                        Long.MAX_VALUE -> "永久"
-                        else -> it.humanizeMs()
-                    }
-                },
-                onDataSelected = {
-                    settingsViewModel.iptvSourceCacheTime = it
-                    visible = false
-                },
-            )
-        }
+        favoriteSettings(settingsViewModel)
 
         item {
             val popupManager = LocalPopupManager.current
@@ -124,7 +84,7 @@ fun SettingsCategoryIptv(
 
             SettingsListItem(
                 modifier = Modifier.focusRequester(focusRequester),
-                headlineContent = "自定義直播源",
+                headlineContent = "直播來源",
                 trailingContent = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -146,6 +106,7 @@ fun SettingsCategoryIptv(
                 onDismissRequest = { isIptvSourceScreenVisible = false },
             ) {
                 IptvSourceScreen(
+                    onClose = { isIptvSourceScreenVisible = false },
                     iptvSourceListProvider = { settingsViewModel.iptvSourceList },
                     currentIptvSourceProvider = { settingsViewModel.iptvSourceCurrent },
                     onIptvSourceSelected = {
@@ -176,7 +137,7 @@ fun SettingsCategoryIptv(
             SettingsListItem(
                 modifier = Modifier.focusRequester(focusRequester),
                 headlineContent = "頻道分組管理",
-                supportingContent = "管理頻道分組可見、隱藏狀態",
+                supportingContent = "選擇要顯示的頻道分組",
                 onSelected = {
                     popupManager.push(focusRequester, true)
                     visible = true
@@ -201,18 +162,57 @@ fun SettingsCategoryIptv(
             }
         }
 
-        item {
+        if (!managed && !source.isLocal) item {
+            val popupManager = LocalPopupManager.current
+            val focusRequester = remember { FocusRequester() }
+            var visible by remember { mutableStateOf(false) }
+
+            SettingsListItem(
+                modifier = Modifier.focusRequester(focusRequester),
+                headlineContent = "自訂來源快取時間",
+                trailingContent = when (settingsViewModel.iptvSourceCacheTime) {
+                    0L -> "不使用快取"
+                    Long.MAX_VALUE -> "永久"
+                    else -> settingsViewModel.iptvSourceCacheTime.humanizeMs()
+                },
+                onSelected = {
+                    popupManager.push(focusRequester, true)
+                    visible = true
+                },
+                remoteConfig = true,
+            )
+
+            SelectDialog(
+                visibleProvider = { visible },
+                onDismissRequest = { visible = false },
+                title = "自訂來源快取時間",
+                currentDataProvider = { settingsViewModel.iptvSourceCacheTime },
+                dataListProvider = {
+                    (0..<24).map { it * 1000L * 60 * 60 }
+                        .plus((1..15).map { it * 1000L * 60 * 60 * 24 })
+                        .plus(listOf(Long.MAX_VALUE))
+                },
+                dataText = {
+                    when (it) {
+                        0L -> "不使用快取"
+                        Long.MAX_VALUE -> "永久"
+                        else -> it.humanizeMs()
+                    }
+                },
+                onDataSelected = {
+                    settingsViewModel.iptvSourceCacheTime = it
+                    visible = false
+                },
+            )
+        }
+
+        if (!managed) item {
             SettingsListItem(
                 headlineContent = "混合模式",
-                supportingContent = when (settingsViewModel.iptvHybridMode) {
-                    Configs.IptvHybridMode.DISABLE -> ""
-                    Configs.IptvHybridMode.IPTV_FIRST -> "優先嚐試播放直播源中線路，若所有直播源線路不可用，則進入混合模式"
-                    Configs.IptvHybridMode.HYBRID_FIRST -> "優先進入混合模式，若混合模式不可用，則播放直播源中線路"
-                },
                 trailingContent = when (settingsViewModel.iptvHybridMode) {
-                    Configs.IptvHybridMode.DISABLE -> "禁用"
+                    Configs.IptvHybridMode.DISABLE -> "關閉"
                     Configs.IptvHybridMode.IPTV_FIRST -> "直播源優先"
-                    Configs.IptvHybridMode.HYBRID_FIRST -> "混合優先"
+                    Configs.IptvHybridMode.HYBRID_FIRST -> "網頁優先"
                 },
                 onSelected = {
                     settingsViewModel.iptvHybridMode =

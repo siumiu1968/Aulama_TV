@@ -1,6 +1,5 @@
 package top.yogiczy.mytv.tv.ui.material
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,8 +18,7 @@ import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
-import top.yogiczy.mytv.tv.ui.theme.aulamaFrostedPanel
-import top.yogiczy.mytv.tv.ui.theme.colors
+import top.yogiczy.mytv.tv.ui.theme.tvPanel
 import top.yogiczy.mytv.tv.ui.tooling.PreviewWithLayoutGrids
 
 @Composable
@@ -30,6 +28,7 @@ fun Drawer(
     onDismissRequest: (() -> Unit)? = null,
     position: DrawerPosition = DrawerPosition.End,
     header: @Composable (() -> Unit)? = null,
+    settingsPanel: Boolean = false,
     content: @Composable () -> Unit = {},
 ) {
     if (!showProvider()) return
@@ -51,17 +50,16 @@ fun Drawer(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f))
-            .padding(28.dp)
+            .padding(horizontal = if (settingsPanel) 28.dp else 24.dp, vertical = if (settingsPanel) 18.dp else 20.dp)
             .pointerInput(Unit) { detectTapGestures { onDismissRequest?.invoke() } },
     ) {
-        val drawerShape = MaterialTheme.shapes.large
+        val sidePanel = position == DrawerPosition.Start || position == DrawerPosition.End
         Box(
             modifier = Modifier
                 .align(alignment)
                 .then(positionModifier)
-                .aulamaFrostedPanel(shape = drawerShape, opacity = 0.70f)
-                .padding(22.dp)
+                .tvPanel(settings = settingsPanel)
+                .padding(horizontal = if (sidePanel) 16.dp else 28.dp, vertical = 20.dp)
         ) {
             Column {
                 header?.let { nnHeader ->
@@ -70,10 +68,10 @@ fun Drawer(
                     ) {
                         Box(
                             modifier = Modifier.padding(
-                                top = 6.dp,
-                                bottom = 18.dp,
-                                start = 14.dp,
-                                end = 14.dp
+                                top = 4.dp,
+                                bottom = 16.dp,
+                                start = 12.dp,
+                                end = 12.dp
                             )
                         ) {
                             nnHeader()

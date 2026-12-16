@@ -1,8 +1,10 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayerdiaplaymode.components
 
+import top.yogiczy.mytv.tv.ui.material.TvAction
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.LazyColumn
+import top.yogiczy.mytv.tv.ui.material.TvLazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -11,8 +13,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.ListItem
-import androidx.tv.material3.Text
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toPersistentList
@@ -42,10 +42,10 @@ fun VideoPlayerDisplayModeItemList(
             .collect { _ -> onUserAction() }
     }
 
-    LazyColumn(
+    TvLazyColumn(
         modifier = modifier,
         state = listState,
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(displayModeList) { displayMode ->
@@ -58,11 +58,10 @@ fun VideoPlayerDisplayModeItemList(
 
         if (onApplyToGlobal != null) {
             item {
-                ListItem(
-                    modifier = modifier.handleKeyEvents(onSelect = onApplyToGlobal),
-                    selected = false,
-                    onClick = {},
-                    headlineContent = { Text("應用到全局") },
+                TvAction(
+                    text = "套用至所有頻道",
+                    modifier = Modifier.fillMaxWidth().handleKeyEvents(onSelect = onApplyToGlobal),
+                    onClick = onApplyToGlobal,
                 )
             }
         }

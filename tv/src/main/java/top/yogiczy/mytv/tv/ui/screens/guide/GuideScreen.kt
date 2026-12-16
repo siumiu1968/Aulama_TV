@@ -1,5 +1,8 @@
 package top.yogiczy.mytv.tv.ui.screens.guide
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import top.yogiczy.mytv.tv.ui.theme.tvReveal
+import top.yogiczy.mytv.tv.ui.material.TvAction
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +27,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.WideButton
 import top.yogiczy.mytv.tv.ui.screens.guide.components.GuideTvRemote
 import top.yogiczy.mytv.tv.ui.screens.guide.components.GuideTvRemoteKeys
 import top.yogiczy.mytv.tv.ui.screens.guide.components.LocalGuideTvRemoteActiveKeys
@@ -48,7 +50,7 @@ fun GuideScreen(
             .customBackground()
             .captureBackKey { onClose() }
             .pointerInput(Unit) { detectTapGestures { } }
-            .padding(horizontal = 130.dp, vertical = 70.dp),
+            .padding(horizontal = 96.dp, vertical = 64.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(modifier = Modifier.padding()) {
@@ -58,14 +60,16 @@ fun GuideScreen(
 
             Column(
                 modifier = Modifier
-                    .padding(start = 20.dp)
-                    .width(268.dp),
+                    .padding(start = 40.dp)
+                    .width(292.dp),
             ) {
 
-                Text("操作説明", style = MaterialTheme.typography.headlineMedium)
+                Text("遙控器操作", style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.height(16.dp))
 
-                GuideScreenTvRemoteKeyInfo(activeKeyProvider = { activeKey })
+                Column(Modifier.tvReveal(activeKey)) {
+                    GuideScreenTvRemoteKeyInfo(activeKeyProvider = { activeKey })
+                }
             }
         }
 
@@ -136,18 +140,18 @@ private fun GuideScreenActions(
         derivedStateOf { activeKeyProvider() == GuideTvRemoteKeys.entries.first() }
     }
 
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier.width(174.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (isLastKey) {
-            WideButton(
-                modifier = Modifier
+            TvAction(
+                modifier = Modifier.fillMaxWidth()
                     .focusOnLaunched()
                     .handleKeyEvents(onSelect = { onClose() }),
-                onClick = { },
-                title = { Text("完成") }
+                onClick = onClose,
+                text = "完成"
             )
         } else {
-            WideButton(
-                modifier = Modifier
+            TvAction(
+                modifier = Modifier.fillMaxWidth()
                     .focusOnLaunched(isFirstKey)
                     .handleKeyEvents(onSelect = {
                         val activeKey = activeKeyProvider()
@@ -155,30 +159,30 @@ private fun GuideScreenActions(
                             GuideTvRemoteKeys.entries[GuideTvRemoteKeys.entries.indexOf(activeKey) + 1]
                         )
                     }),
-                onClick = { },
-                title = { Text("下一步") },
+                onClick = { onChangeActiveKey(GuideTvRemoteKeys.entries[activeKeyProvider().ordinal + 1]) },
+                text = "下一步",
             )
         }
 
         if (!isFirstKey) {
-            WideButton(
-                modifier = Modifier
+            TvAction(
+                modifier = Modifier.fillMaxWidth()
                     .handleKeyEvents(onSelect = {
                         val activeKey = activeKeyProvider()
                         onChangeActiveKey(
                             GuideTvRemoteKeys.entries[GuideTvRemoteKeys.entries.indexOf(activeKey) - 1]
                         )
                     }),
-                onClick = { },
-                title = { Text("上一步") },
+                onClick = { onChangeActiveKey(GuideTvRemoteKeys.entries[activeKeyProvider().ordinal - 1]) },
+                text = "上一步",
             )
         }
 
         if (!isLastKey) {
-            WideButton(
-                modifier = Modifier.handleKeyEvents(onSelect = { onClose() }),
-                onClick = { },
-                title = { Text("跳過") },
+            TvAction(
+                modifier = Modifier.fillMaxWidth().handleKeyEvents(onSelect = { onClose() }),
+                onClick = onClose,
+                text = "跳過",
             )
         }
     }

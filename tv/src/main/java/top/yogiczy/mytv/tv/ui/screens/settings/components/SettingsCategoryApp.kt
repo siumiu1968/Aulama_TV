@@ -4,10 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.Switch
-import kotlinx.coroutines.launch
-import top.yogiczy.mytv.core.data.utils.SP
-import top.yogiczy.mytv.tv.ui.material.Snackbar
 import top.yogiczy.mytv.tv.ui.screens.settings.SettingsViewModel
 
 @Composable
@@ -19,10 +15,10 @@ fun SettingsCategoryApp(
         item {
             SettingsListItem(
                 modifier = Modifier.focusRequester(it),
-                headlineContent = "開機自啓",
-                supportingContent = "請確保當前設備支持該功能",
+                headlineContent = "開機自動啟動",
+                supportingContent = "視乎電視型號及系統權限",
                 trailingContent = {
-                    Switch(settingsViewModel.appBootLaunch, null)
+                    SettingsSwitch(settingsViewModel.appBootLaunch)
                 },
                 onSelected = {
                     settingsViewModel.appBootLaunch = !settingsViewModel.appBootLaunch
@@ -31,16 +27,27 @@ fun SettingsCategoryApp(
         }
 
         item {
-            val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
-
             SettingsListItem(
-                headlineContent = "恢復初始化",
-                onSelected = {
-                    coroutineScope.launch {
-                        SP.clear()
-                        Snackbar.show("已恢復初始化")
-                    }
-                },
+                headlineContent = "開場音效",
+                trailingContent = { SettingsSwitch(settingsViewModel.appOpeningSound) },
+                onSelected = { settingsViewModel.appOpeningSound = !settingsViewModel.appOpeningSound },
+            )
+        }
+
+        item {
+            SettingsListItem(
+                headlineContent = "操作音效",
+                supportingContent = "移動焦點及確認選項",
+                trailingContent = { SettingsSwitch(settingsViewModel.appControlSounds) },
+                onSelected = { settingsViewModel.appControlSounds = !settingsViewModel.appControlSounds },
+            )
+        }
+
+        item {
+            SettingsListItem(
+                headlineContent = "遠端設定",
+                supportingContent = "在同一網絡下用手機掃碼設定",
+                remoteConfig = true,
             )
         }
     }

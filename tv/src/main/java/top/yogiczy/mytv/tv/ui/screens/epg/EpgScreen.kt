@@ -70,9 +70,9 @@ fun EpgScreen(
     }
 
     val epg = epgProvider()
-    val programDayGroup = epg.programmeList
-        .sortedBy { it.startAt }
-        .groupBy { dateFormat.format(it.startAt) }
+    val programDayGroup = remember(epg.programmeList) {
+        epg.programmeList.sortedBy { it.startAt }.groupBy { dateFormat.format(it.startAt) }
+    }
     val today = dateFormat.format(currentTime)
     var currentDay by remember(epg.channel, programDayGroup.keys) {
         mutableStateOf(if (today in programDayGroup) today else programDayGroup.keys.firstOrNull().orEmpty())
@@ -85,7 +85,7 @@ fun EpgScreen(
         onDismissRequest = onClose,
         position = DrawerPosition.Start,
         header = {
-            Column(modifier = Modifier.width(500.dp)) {
+            Column(modifier = Modifier.width(444.dp)) {
                 Text(
                     text = epg.channel.ifBlank { "節目單" },
                     style = MaterialTheme.typography.titleLarge,
@@ -93,7 +93,7 @@ fun EpgScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "節目單 · 香港時間 ${headerTimeFormat.format(currentTime)}",
+                    text = "香港時間 ${headerTimeFormat.format(currentTime)}",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -104,7 +104,7 @@ fun EpgScreen(
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             EpgProgrammeItemList(
-                modifier = Modifier.width(500.dp),
+                modifier = Modifier.width(444.dp),
                 epgProgrammeListProvider = {
                     EpgProgrammeList(programDayGroup.getOrElse(currentDay) { listOf(EpgProgramme.EMPTY) })
                 },

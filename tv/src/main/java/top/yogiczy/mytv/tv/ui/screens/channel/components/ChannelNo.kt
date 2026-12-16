@@ -15,7 +15,8 @@ fun ChannelNumber(
     Text(
         modifier = modifier,
         text = channelNumberProvider(),
-        style = MaterialTheme.typography.displayMedium,
+        style = MaterialTheme.typography.displaySmall,
+        color = MaterialTheme.colorScheme.primary,
     )
 }
 

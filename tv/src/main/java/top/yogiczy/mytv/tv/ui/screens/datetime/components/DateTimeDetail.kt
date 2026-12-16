@@ -22,12 +22,12 @@ fun DateTimeDetail(
     modifier: Modifier = Modifier,
     timestamp: Long = rememberTimestamp(),
 ) {
-    val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    val dateFormat = SimpleDateFormat("MM/dd EEE", Locale.getDefault())
+    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dateFormat = remember { SimpleDateFormat("M月d日 E", Locale.TRADITIONAL_CHINESE) }
 
     Column(
         modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
+        horizontalAlignment = Alignment.End,
     ) {
         Text(
             text = dateFormat.format(timestamp),
@@ -46,7 +46,7 @@ private fun rememberTimestamp(): Long {
 
     LaunchedEffect(Unit) {
         while (true) {
-            delay(1000)
+            delay(60_000L - System.currentTimeMillis() % 60_000L)
             timestamp = System.currentTimeMillis()
         }
     }

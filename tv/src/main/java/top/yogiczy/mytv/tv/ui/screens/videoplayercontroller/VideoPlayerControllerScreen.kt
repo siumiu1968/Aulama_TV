@@ -6,10 +6,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Text
 import top.yogiczy.mytv.tv.ui.material.Drawer
 import top.yogiczy.mytv.tv.ui.material.DrawerPosition
 import top.yogiczy.mytv.tv.ui.screens.videoplayercontroller.components.VideoPlayerControllerPositionCtrl
@@ -35,10 +33,9 @@ fun VideoPlayerControllerScreen(
         modifier = modifier.captureBackKey { onClose() },
         onDismissRequest = onClose,
         position = DrawerPosition.Bottom,
-        header = { Text("播放控制") },
     ) {
         Row(
-            modifier = Modifier.padding(top = 10.dp),
+            modifier = Modifier.padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

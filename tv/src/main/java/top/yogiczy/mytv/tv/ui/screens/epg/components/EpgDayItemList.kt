@@ -3,7 +3,7 @@ package top.yogiczy.mytv.tv.ui.screens.epg.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import top.yogiczy.mytv.tv.ui.material.TvLazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -48,7 +48,7 @@ fun EpgDayItemList(
             .collect { _ -> onUserAction() }
     }
 
-    LazyColumn(
+    TvLazyColumn(
         modifier = modifier.ifElse(
             LocalSettings.current.uiFocusOptimize,
             Modifier.saveFocusRestorer {
@@ -56,7 +56,7 @@ fun EpgDayItemList(
             },
         ),
         state = listState,
-        contentPadding = PaddingValues(vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         itemsIndexed(dayList) { index, day ->

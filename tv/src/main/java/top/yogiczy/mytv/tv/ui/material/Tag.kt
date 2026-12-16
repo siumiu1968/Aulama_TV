@@ -1,7 +1,6 @@
 package top.yogiczy.mytv.tv.ui.material
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -38,7 +37,7 @@ fun Tag(
             )
             .ifElse(
                 outline,
-                Modifier.border(1.dp, colors.containerColor, MaterialTheme.shapes.medium),
+                Modifier.background(colors.containerColor.copy(alpha = 0.44f), MaterialTheme.shapes.medium),
                 Modifier.background(colors.containerColor, MaterialTheme.shapes.medium),
             )
             .padding(horizontal = 8.dp, vertical = 2.dp),

@@ -1,5 +1,8 @@
 package top.yogiczy.mytv.tv.ui.utils
 
+import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.CountDownLatch
+import org.junit.Assert.assertFalse
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +19,74 @@ import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 
 class IptvRouteProbeTest {
+    @Test
+    fun fastBackupIsPublishedBeforeSlowProbeFinishes() = runBlocking {
+        val server = MockWebServer()
+        val unblock = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/slow") unblock.await(2, TimeUnit.SECONDS)
+                return MockResponse().setBody("media")
+            }
+        }
+        server.start()
+        try {
+            val routes = listOf("active", "slow", "fast", "ignored").map {
+                ChannelRoute(server.url("/$it").toString())
+            }
+            val first = CompletableDeferred<Int>()
+            val pending = async {
+                IptvRouteProbe.probeAll(routes, indices = listOf(1, 2), onResult = {
+                    first.complete(it.routeIndex)
+                })
+            }
+            assertEquals(2, withTimeout(1100) { first.await() })
+            assertFalse(pending.isCompleted)
+            unblock.countDown()
+            assertEquals(listOf(1, 2), pending.await().map { it.routeIndex })
+            assertEquals(2, server.requestCount)
+        } finally {
+            unblock.countDown()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun staleOrNewlyActiveCandidateDoesNotPublishOrStartQueuedWork() = runBlocking {
+        val server = MockWebServer()
+        repeat(3) { server.enqueue(MockResponse().setBody("media")) }
+        server.start()
+        try {
+            val routes = List(3) { ChannelRoute(server.url("/$it").toString()) }
+            var valid = true
+            val published = mutableListOf<Int>()
+            IptvRouteProbe.probeAll(routes, stillNeeded = { valid }, onResult = {
+                published.add(it.routeIndex)
+                valid = false
+            })
+            assertEquals(1, published.size)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun manualFourKRetainsOtherFourKBackupsWhenFasterHdProbeReturns() {
+        val routes = listOf(
+            ChannelRoute("playing", ChannelQuality.UHD_4K),
+            ChannelRoute("backup", ChannelQuality.UHD_4K),
+            ChannelRoute("hd", ChannelQuality.FULL_HD),
+        )
+        val order = reorderUnattemptedRoutesByProbe(
+            routes, listOf(0, 1, 2), 0,
+            listOf(IptvRouteProbeResult(2, IptvRouteProbeStatus.AVAILABLE, 20)),
+            priorityUrls = listOf("hd"),
+            manualRouteIndex = 0,
+        )
+        assertEquals(listOf(0, 1, 2), order)
+    }
+
     @Test
     fun savedPriorityOrderSurvivesFasterBackgroundProbe() {
         val routes = listOf(ChannelRoute("playing"), ChannelRoute("preferred"), ChannelRoute("fast"))

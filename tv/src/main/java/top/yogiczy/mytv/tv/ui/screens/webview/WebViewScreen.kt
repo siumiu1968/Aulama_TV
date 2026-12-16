@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -41,67 +42,87 @@ fun WebViewScreen(
     onVideoResolutionChanged: (width: Int, height: Int) -> Unit = { _, _ -> },
 ) {
     val url = urlProvider().replace(ChannelUtil.HYBRID_WEB_VIEW_URL_PREFIX, "")
-    // 使用 isLoading 狀態來控制加載動畫和 WebView 的可見性
+    var unavailable by remember(url) { mutableStateOf(false) }
+    if (unavailable) {
+        WebViewPlaceholder(modifier, message = "無法開啟網頁播放器，請切換線路或頻道。")
+        return
+    }
     var isLoading by remember { mutableStateOf(true) }
 
     Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(
+        AndroidView<View>(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxHeight()
                 .background(Color.Black)
                 .alpha(if (isLoading) 0f else 1f),
-            factory = {
-                MyWebView(it).apply {
-                    webViewClient = MyClient(
-                        onPageStarted = { isLoading = true },
-                    )
+            factory = { context ->
+                withWebViewProvider {
+                    MyWebView(context).apply {
+                        webViewClient = MyClient(
+                            onPageStarted = { isLoading = true },
+                        )
 
-                    setBackgroundColor(Color.Black.toArgb())
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
+                        setBackgroundColor(Color.Black.toArgb())
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
 
-                    settings.apply {
-                        javaScriptEnabled = true
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
-                        domStorageEnabled = true
-                        cacheMode = WebSettings.LOAD_DEFAULT
+                        settings.apply {
+                            javaScriptEnabled = true
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            domStorageEnabled = true
+                            cacheMode = WebSettings.LOAD_DEFAULT
 
-                        // 提速優化 1：禁止自動加載圖片和攔截網絡圖片
-                        loadsImagesAutomatically = false
-                        blockNetworkImage = true
+                            // 提速優化 1：禁止自動加載圖片和攔截網絡圖片
+                            loadsImagesAutomatically = false
+                            blockNetworkImage = true
 
-                        userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0"
-                        javaScriptCanOpenWindowsAutomatically = true
-                        setSupportZoom(false)
-                        displayZoomControls = false
-                        builtInZoomControls = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        mediaPlaybackRequiresUserGesture = false
+                            userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0"
+                            javaScriptCanOpenWindowsAutomatically = true
+                            setSupportZoom(false)
+                            displayZoomControls = false
+                            builtInZoomControls = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            mediaPlaybackRequiresUserGesture = false
+                        }
+
+                        isHorizontalScrollBarEnabled = false
+                        isVerticalScrollBarEnabled = false
+                        isClickable = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+
+                        addJavascriptInterface(
+                            MyWebViewInterface(
+                                onVideoResolutionChanged = { width, height ->
+                                    isLoading = false
+                                    onVideoResolutionChanged(width, height)
+                                },
+                            ), "Android"
+                        )
                     }
-
-                    isHorizontalScrollBarEnabled = false
-                    isVerticalScrollBarEnabled = false
-                    isClickable = false
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-
-                    addJavascriptInterface(
-                        MyWebViewInterface(
-                            onVideoResolutionChanged = { width, height ->
-                                isLoading = false
-                                onVideoResolutionChanged(width, height)
-                            },
-                        ), "Android"
-                    )
+                } ?: run {
+                    unavailable = true
+                    View(context)
                 }
             },
-            update = { it.loadUrl(url) },
+            onReset = null,
+            onRelease = { view ->
+                if (view is MyWebView) withWebViewProvider { view.destroy() }
+            },
+            update = { view ->
+                if (view is MyWebView && view.tag != url) {
+                    val loaded = withWebViewProvider {
+                        view.loadUrl(url)
+                        view.tag = url
+                    }
+                    if (loaded == null) unavailable = true
+                }
+            },
         )
-
         Visible({ isLoading }) { WebViewPlaceholder() }
     }
 }

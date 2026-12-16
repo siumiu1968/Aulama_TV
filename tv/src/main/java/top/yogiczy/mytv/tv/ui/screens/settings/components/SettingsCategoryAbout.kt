@@ -1,14 +1,13 @@
 package top.yogiczy.mytv.tv.ui.screens.settings.components
 
 import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import android.content.pm.PackageInfo
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -21,12 +20,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import top.yogiczy.mytv.core.data.utils.Constants
-import top.yogiczy.mytv.tv.R
 import top.yogiczy.mytv.tv.ui.material.LocalPopupManager
 import top.yogiczy.mytv.tv.ui.material.SimplePopup
 import top.yogiczy.mytv.tv.ui.screens.components.Qrcode
@@ -41,14 +37,7 @@ fun SettingsCategoryAbout(
         item {
             SettingsListItem(
                 modifier = Modifier.focusRequester(it),
-                headlineContent = "應用名稱",
-                trailingContent = Constants.APP_TITLE,
-            )
-        }
-
-        item {
-            SettingsListItem(
-                headlineContent = "應用版本",
+                headlineContent = Constants.APP_TITLE,
                 trailingContent = packageInfo.versionName ?: "",
             )
         }
@@ -99,7 +88,7 @@ fun SettingsCategoryAbout(
 
             SettingsListItem(
                 modifier = Modifier.focusRequester(focusRequester),
-                headlineContent = "使用説明",
+                headlineContent = "遙控器操作",
                 trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
                 onSelected = {
                     popupManager.push(focusRequester, true)
@@ -114,40 +103,9 @@ fun SettingsCategoryAbout(
                 GuideScreen(onClose = { isGuideScreenVisible = false })
             }
         }
-
-//        item {
-//            val popupManager = LocalPopupManager.current
-//            val focusRequester = remember { FocusRequester() }
-//            var visible by remember { mutableStateOf(false) }
-//
-//            SettingsListItem(
-//                modifier = Modifier.focusRequester(focusRequester),
-//                headlineContent = "讚賞",
-//                trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-//                onSelected = {
-//                    popupManager.push(focusRequester, true)
-//                    visible = true
-//                },
-//            )
-//
-//            SimplePopup(
-//                visibleProvider = { visible },
-//                onDismissRequest = { visible = false },
-//            ) {
-//                val painter = painterResource(R.drawable.mm_reward_qrcode)
-//
-//                Image(
-//                    painter,
-//                    contentDescription = null,
-//                    modifier = Modifier
-//                        .align(Alignment.Center)
-//                        .size(300.dp),
-//                )
-//            }
-//        }
     }
 }
 
 @Composable
 private fun rememberPackageInfo(context: Context = LocalContext.current): PackageInfo =
-    context.packageManager.getPackageInfo(context.packageName, 0)
+    remember(context) { context.packageManager.getPackageInfo(context.packageName, 0) }

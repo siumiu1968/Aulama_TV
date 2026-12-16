@@ -57,7 +57,7 @@ fun ChannelItemList(
             start = childPadding.start,
             end = childPadding.end,
         ),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(
             items = channelList,

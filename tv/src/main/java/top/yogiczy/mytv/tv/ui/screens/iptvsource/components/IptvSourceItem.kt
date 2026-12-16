@@ -1,28 +1,28 @@
 package top.yogiczy.mytv.tv.ui.screens.iptvsource.components
 
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
+import top.yogiczy.mytv.tv.ui.theme.TvRowShape
+import top.yogiczy.mytv.tv.ui.theme.tvListColors
+import androidx.tv.material3.ListItemDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.tv.material3.Icon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ListItem
-import androidx.tv.material3.RadioButton
 import androidx.tv.material3.Text
 import top.yogiczy.mytv.core.data.entities.iptvsource.IptvSource
 import top.yogiczy.mytv.tv.ui.material.Tag
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
-import top.yogiczy.mytv.tv.ui.utils.focusOnLaunchedSaveable
 import top.yogiczy.mytv.tv.ui.utils.handleKeyEvents
-import top.yogiczy.mytv.tv.ui.utils.ifElse
 
 @Composable
 fun IptvSourceItem(
@@ -35,36 +35,36 @@ fun IptvSourceItem(
     val iptvSource = iptvSourceProvider()
     val isSelected = isSelectedProvider()
 
-    var isFocused by remember { mutableStateOf(false) }
-
     ListItem(
-        modifier = modifier
-            .ifElse(isSelected, Modifier.focusOnLaunchedSaveable())
-            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+        modifier = modifier.tvFocusLift(amount = 0f)
             .handleKeyEvents(
                 onSelect = onSelected,
                 onLongSelect = onDeleted,
             ),
-        selected = false,
-        onClick = {},
+        selected = isSelected,
+        shape = ListItemDefaults.shape(shape = TvRowShape),
+        colors = tvListColors(),
+        scale = ListItemDefaults.scale(focusedScale = 1f, pressedScale = 1f),
+        onClick = onSelected,
         headlineContent = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(iptvSource.name)
+                Text(iptvSource.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
                 Tag(if (iptvSource.isLocal) "本地" else "遠程")
             }
         },
         supportingContent = {
             Text(
-                iptvSource.url,
-                maxLines = if (isFocused) Int.MAX_VALUE else 1,
+                iptvSource.url.substringBefore("?"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         },
         trailingContent = {
-            RadioButton(selected = isSelected, onClick = onSelected)
+            if (isSelected) Icon(Icons.Default.Check, "已選擇")
         },
     )
 }

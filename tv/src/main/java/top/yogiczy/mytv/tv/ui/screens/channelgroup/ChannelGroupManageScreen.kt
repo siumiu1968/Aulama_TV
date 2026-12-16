@@ -1,15 +1,17 @@
 package top.yogiczy.mytv.tv.ui.screens.channelgroup
 
-import androidx.compose.foundation.BorderStroke
+import androidx.tv.material3.Border
+import androidx.compose.foundation.layout.Box
+import top.yogiczy.mytv.tv.ui.theme.TvRowShape
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import top.yogiczy.mytv.tv.ui.material.TvLazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -24,7 +26,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Icon
@@ -58,7 +59,7 @@ fun ChannelGroupManageScreen(
         onDismissRequest = onClose,
         header = { Text("頻道分組管理") },
     ) {
-        LazyVerticalGrid(
+        TvLazyVerticalGrid(
             modifier = modifier,
             columns = GridCells.Fixed(6),
             contentPadding = PaddingValues(4.dp),
@@ -103,28 +104,24 @@ private fun ChannelGroupManageItem(
     var isFocused by remember { mutableStateOf(false) }
 
     Card(
-        onClick = {},
-        modifier = modifier
+        onClick = onToggleHidden,
+        modifier = modifier.tvFocusLift()
             .onFocusChanged {
                 isFocused = it.isFocused || it.hasFocus
             }
             .handleKeyEvents(onSelect = onToggleHidden),
+        shape = CardDefaults.shape(shape = TvRowShape),
+        border = CardDefaults.border(focusedBorder = Border.None, pressedBorder = Border.None),
         colors = CardDefaults.colors(
-            containerColor = MaterialTheme.colors.surfaceContainerHigh,
-            focusedContainerColor = MaterialTheme.colorScheme.onSurface,
+            containerColor = MaterialTheme.colorScheme.surface,
+            focusedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .18f),
+            focusedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         ),
-        border = CardDefaults.border(
-            focusedBorder = Border(
-                border = BorderStroke(width = 1.dp, color = MaterialTheme.colorScheme.onSurface),
-            ),
-        ),
+        scale = CardDefaults.scale(focusedScale = 1f),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp, horizontal = 4.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = group,
@@ -132,8 +129,8 @@ private fun ChannelGroupManageItem(
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 modifier = Modifier
-                    .padding(end = 8.dp)
-                    .fillMaxWidth(0.8f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
                     .ifElse(isFocused, Modifier.basicMarquee()),
             )
 
@@ -141,7 +138,7 @@ private fun ChannelGroupManageItem(
                 Icon(
                     Icons.Default.VisibilityOff,
                     contentDescription = null,
-                    modifier = Modifier.size(MaterialTheme.typography.bodyMedium.fontSize.value.dp),
+                    modifier = Modifier.align(Alignment.CenterEnd).size(16.dp),
                 )
             }
         }

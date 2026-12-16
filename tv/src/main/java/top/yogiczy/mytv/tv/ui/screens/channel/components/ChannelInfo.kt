@@ -1,10 +1,20 @@
 package top.yogiczy.mytv.tv.ui.screens.channel.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.unit.sp
+import top.yogiczy.mytv.tv.ui.theme.tvReveal
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme.Companion.progress
+import top.yogiczy.mytv.tv.ui.theme.TvQuiet
+import top.yogiczy.mytv.tv.ui.theme.TvLive
 import android.net.TrafficStats
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -34,8 +43,6 @@ import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme.Companion.remainingM
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgrammeRecent
 import top.yogiczy.mytv.core.data.utils.ChannelUtil
 import top.yogiczy.mytv.core.util.utils.isIPv6
-import top.yogiczy.mytv.tv.ui.material.Tag
-import top.yogiczy.mytv.tv.ui.material.TagDefaults
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
 import java.text.DecimalFormat
@@ -54,254 +61,119 @@ fun ChannelInfo(
     videoPlayerMetadataProvider: () -> VideoPlayer.Metadata = { VideoPlayer.Metadata() },
     showChannelLogoProvider: () -> Boolean = { false },
     dense: Boolean = false,
+    guideLoading: Boolean = false,
+    maxProgrammeLines: Int = 1,
 ) {
-    val currentPlaybackEpgProgramme = currentPlaybackEpgProgrammeProvider()
+    val channel = channelProvider()
+    val index = channelUrlIdxProvider()
+    val route = channel.routes.getOrNull(index)
+    val meta = videoPlayerMetadataProvider()
+    val replay = currentPlaybackEpgProgrammeProvider()
+    val recent = if (replay == null) recentEpgProgrammeProvider() else null
+    val now = replay ?: recent?.now?.takeUnless { it == EpgProgramme.EMPTY }
+    val next = recent?.next?.takeUnless { it == EpgProgramme.EMPTY }
+    val clock = remember {
+        SimpleDateFormat("HH:mm", Locale.TRADITIONAL_CHINESE).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Hong_Kong")
+        }
+    }
+    val detail = buildList {
+        if (isInTimeShiftProvider()) add("時移")
+        if (replay != null) add("回放")
+        if (channel.routes.size > 1) add("線路 ${index + 1}")
+        if (meta.videoHeight > 0) {
+            add(if (meta.videoHeight == 2160) "4K UHD" else "${meta.videoHeight}p")
+        } else if (route != null && route.quality.rank > 0) add(route.quality.label)
+        if (meta.videoFrameRate > 0) add("${meta.videoFrameRate.toInt()} fps")
+        if (meta.audioChannels > 0) add(when (meta.audioChannels) {
+            1 -> "單聲道"
+            2 -> "立體聲"
+            6 -> "5.1 聲道"
+            8 -> "7.1 聲道"
+            else -> "${meta.audioChannels} 聲道"
+        })
+        route?.url?.let {
+            if (ChannelUtil.isHybridWebViewUrl(it)) add(ChannelUtil.getHybridWebViewUrlProvider(it))
+            else if (it.isIPv6()) add("IPv6")
+        }
+    }.joinToString("   ") { it.replace(' ', '\u00a0') }
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
+    Row(modifier = modifier.fillMaxWidth().tvReveal(channel.id), horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.Top) {
         if (showChannelLogoProvider()) {
-            ChannelItemLogo(
-                modifier = Modifier
-                    .height(64.dp)
-                    .aspectRatio(16 / 9f),
-                logoProvider = { channelProvider().logo },
-                textFallbackProvider = { channelProvider().name },
-            )
+            ChannelItemLogo(Modifier.height(60.dp).aspectRatio(1.68f), { channel.logo }, { channel.name })
         }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            ChannelInfoTitle(
-                channelProvider = channelProvider,
-                channelLineIdxProvider = channelUrlIdxProvider,
-                isInTimeShiftProvider = isInTimeShiftProvider,
-                currentPlaybackEpgProgrammeProvider = currentPlaybackEpgProgrammeProvider,
-                playerMetadataProvider = videoPlayerMetadataProvider,
-                dense = dense,
-            )
-
-            if (currentPlaybackEpgProgramme != null) {
-                ChannelInfoEpgProgramme(
-                    programmeProvider = { currentPlaybackEpgProgramme },
-                    showProgress = false,
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    channel.name, modifier = Modifier.weight(1f),
+                    style = if (dense) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-
-            } else {
-                ChannelInfoEpgProgramme(
-                    programmeProvider = { recentEpgProgrammeProvider()?.now },
-                    showProgress = true,
+                key(channel.id, channel.name, index) {
+                    ChannelInfoNetSpeed()
+                }
+            }
+            if (detail.isNotBlank()) {
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 26.sp),
+                    color = TvQuiet,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                ChannelInfoEpgProgramme(
-                    programmeProvider = { recentEpgProgrammeProvider()?.next },
-                    showProgress = false,
-                )
+            }
+            if (guideLoading && now == null && next == null) {
+                Text("正在載入節目表…", color = TvQuiet, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (now != null) {
+                Row(
+                    modifier = Modifier.padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(clock.format(now.startAt), color = TvLive, style = MaterialTheme.typography.titleSmall)
+                    Text(now.title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                        maxLines = maxProgrammeLines, overflow = TextOverflow.Ellipsis)
+                    if (replay == null) {
+                        Text("餘下 ${now.remainingMinutes()} 分鐘", color = TvQuiet,
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    }
+                }
+                if (replay == null && now.endAt > now.startAt) {
+                    Box(Modifier.fillMaxWidth().height(3.dp).background(TvQuiet.copy(alpha = 0.32f))) {
+                        Box(Modifier.fillMaxWidth(now.progress()).height(3.dp).background(TvLive))
+                    }
+                }
+            }
+            if (next != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("下一節  " + clock.format(next.startAt), style = MaterialTheme.typography.titleSmall, color = TvLive)
+                    Text(next.title, style = MaterialTheme.typography.bodyLarge, color = TvQuiet,
+                        maxLines = maxProgrammeLines, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ChannelInfoTags(
-    modifier: Modifier = Modifier,
-    channelProvider: () -> Channel = { Channel() },
-    channelLineIdxProvider: () -> Int = { 0 },
-    isInTimeShiftProvider: () -> Boolean = { false },
-    currentPlaybackEpgProgrammeProvider: () -> EpgProgramme? = { null },
-    playerMetadataProvider: () -> VideoPlayer.Metadata = { VideoPlayer.Metadata() },
-) {
-    val channel = channelProvider()
-    val channelLineIdx = channelLineIdxProvider()
-    val line = channel.urlList[channelLineIdx]
-    val route = channel.routes.getOrNull(channelLineIdx)
-    val isInTimeShift = isInTimeShiftProvider()
-    val currentPlaybackEpgProgramme = currentPlaybackEpgProgrammeProvider()
-    val playerMetadata = playerMetadataProvider()
+private val slowSpeed = Color(0xFFFF7979)
+private val moderateSpeed = Color(0xFFFFB65F)
+private val normalSpeed = Color(0xFFFFE278)
+private val fastSpeed = Color(0xFF9DE978)
+private val peakSpeed = Color(0xFF54F59A)
 
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        val tagColors = TagDefaults.colors(
-            containerColor = MaterialTheme.colorScheme.inverseSurface.copy(0.8f),
-            contentColor = MaterialTheme.colorScheme.surface,
-        )
-
-        if (isInTimeShift) {
-            Tag("時移", colors = tagColors)
-        }
-
-        if (currentPlaybackEpgProgramme != null) {
-            Tag("回放", colors = tagColors)
-        }
-
-        route?.let { Tag(it.quality.label, colors = tagColors) }
-
-        if (channel.routes.size > 1) {
-            Tag("自動選線", colors = tagColors)
-        }
-
-        if (ChannelUtil.isHybridWebViewUrl(line)) {
-            Tag(ChannelUtil.getHybridWebViewUrlProvider(line), colors = tagColors)
-        } else {
-            if (line.isIPv6()) Tag("IPv6", colors = tagColors)
-        }
-
-        if (playerMetadata.videoWidth * playerMetadata.videoHeight > 0) {
-            Tag(
-                when (playerMetadata.videoHeight) {
-                    240 -> "240p"
-                    360 -> "360p"
-                    480 -> "480p"
-                    720 -> "HD"
-                    1080 -> "FHD"
-                    1440 -> "QHD"
-                    2160 -> "4K UHD"
-                    4320 -> "8K UHD"
-                    else -> "${playerMetadata.videoWidth}x${playerMetadata.videoHeight}"
-                },
-                colors = tagColors,
-            )
-        }
-
-        if (playerMetadata.videoFrameRate > 0) {
-            Tag("${playerMetadata.videoFrameRate.toInt()}FPS", colors = tagColors)
-        }
-
-        if (playerMetadata.audioChannels > 0) {
-            Tag(
-                when (playerMetadata.audioChannels) {
-                    1 -> "單聲道"
-                    2 -> "立體聲"
-                    3 -> "2.1 聲道"
-                    4 -> "4.0 四聲道"
-                    5 -> "5.0 環繞聲"
-                    6 -> "5.1 環繞聲"
-                    7 -> "6.1 環繞聲"
-                    8 -> "7.1 環繞聲"
-                    10 -> "7.1.2 杜比全景聲"
-                    12 -> "7.1.4 杜比全景聲"
-                    else -> "${playerMetadata.audioChannels}聲道"
-                },
-                colors = tagColors,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ChannelInfoTitle(
-    modifier: Modifier = Modifier,
-    channelProvider: () -> Channel = { Channel() },
-    channelLineIdxProvider: () -> Int = { 0 },
-    isInTimeShiftProvider: () -> Boolean = { false },
-    currentPlaybackEpgProgrammeProvider: () -> EpgProgramme? = { null },
-    playerMetadataProvider: () -> VideoPlayer.Metadata = { VideoPlayer.Metadata() },
-    dense: Boolean = false,
-) {
-    val channel = channelProvider()
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(if (dense) 4.dp else 6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                channel.name,
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            ChannelInfoNetSpeed()
-        }
-
-        ChannelInfoTags(
-            modifier = Modifier.fillMaxWidth(),
-            channelProvider = channelProvider,
-            channelLineIdxProvider = channelLineIdxProvider,
-            isInTimeShiftProvider = isInTimeShiftProvider,
-            currentPlaybackEpgProgrammeProvider = currentPlaybackEpgProgrammeProvider,
-            playerMetadataProvider = playerMetadataProvider,
-        )
-    }
-}
-
-@Composable
-private fun ChannelInfoEpgProgramme(
-    modifier: Modifier = Modifier,
-    programmeProvider: () -> EpgProgramme? = { null },
-    showProgress: Boolean = false,
-) {
-    val timeFormat = SimpleDateFormat("HH:mm", Locale.TRADITIONAL_CHINESE).apply {
-        timeZone = TimeZone.getTimeZone("Asia/Hong_Kong")
-    }
-    val programme = programmeProvider()
-
-    if (programme == null) {
-        if (showProgress) {
-            Row(
-                modifier = modifier,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "00:00 — 23:59",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.alpha(0.8f),
-                    maxLines = 1,
-                )
-
-                Text(
-                    "精彩節目",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.alpha(0.8f),
-                    maxLines = 1,
-                )
-            }
-        }
-
-        return
-    }
-
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "${timeFormat.format(programme.startAt)} — ${timeFormat.format(programme.endAt)}",
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.alpha(0.8f),
-            maxLines = 1,
-        )
-
-        if (showProgress) {
-            Text(
-                "${programme.remainingMinutes()}分鐘",
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.alpha(0.8f),
-            )
-        }
-
-        Text(
-            programme.title,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.alpha(0.8f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+// This represents observed app download speed, independent of the route health score.
+internal fun channelSpeedColor(bytesPerSecond: Long): Color {
+    if (bytesPerSecond < 0) return TvQuiet
+    val kb = bytesPerSecond / 1024f
+    return when {
+        kb < 128 -> slowSpeed
+        kb < 384 -> lerp(slowSpeed, moderateSpeed, (kb - 128) / 256)
+        kb < 640 -> lerp(moderateSpeed, normalSpeed, (kb - 384) / 256)
+        kb < 1024 -> lerp(normalSpeed, fastSpeed, (kb - 640) / 384)
+        kb < 2048 -> lerp(fastSpeed, peakSpeed, (kb - 1024) / 1024)
+        else -> peakSpeed
     }
 }
 
@@ -310,10 +182,21 @@ fun ChannelInfoNetSpeed(
     modifier: Modifier = Modifier,
     netSpeed: Long = rememberNetSpeed(),
 ) {
+    val tint by animateColorAsState(
+        targetValue = channelSpeedColor(netSpeed),
+        animationSpec = tween(280),
+        label = "Channel throughput",
+    )
+    val mbFormat = remember { DecimalFormat("#.#") }
     Text(
-        text = if (netSpeed < 1024 * 999) "${netSpeed / 1024}KB/s"
-        else "${DecimalFormat("#.#").format(netSpeed / 1024 / 1024f)}MB/s",
-        modifier = modifier.sizeIn(minWidth = 72.dp),
+        text = when {
+            netSpeed < 0 -> "— KB/s"
+            netSpeed < 1024 * 1024 -> "${netSpeed / 1024} KB/s"
+            else -> "${mbFormat.format(netSpeed / (1024 * 1024f))} MB/s"
+        },
+        modifier = modifier.sizeIn(minWidth = 112.dp),
+        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp),
+        color = tint,
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Clip,
@@ -323,17 +206,20 @@ fun ChannelInfoNetSpeed(
 
 @Composable
 private fun rememberNetSpeed(): Long {
-    var netSpeed by remember { mutableLongStateOf(0) }
+    var netSpeed by remember { mutableLongStateOf(-1L) }
 
     LaunchedEffect(Unit) {
-        var lastTotalRxBytes = TrafficStats.getUidRxBytes(android.os.Process.myUid())
-        var lastTimeStamp = System.currentTimeMillis()
+        val uid = android.os.Process.myUid()
+        var lastTotalRxBytes = TrafficStats.getUidRxBytes(uid)
+        if (lastTotalRxBytes < 0) return@LaunchedEffect
+        var lastTimeStamp = android.os.SystemClock.elapsedRealtime()
 
         while (true) {
             delay(1000)
-            val nowTotalRxBytes = TrafficStats.getUidRxBytes(android.os.Process.myUid())
-            val nowTimeStamp = System.currentTimeMillis()
-            val speed = (nowTotalRxBytes - lastTotalRxBytes) / (nowTimeStamp - lastTimeStamp) * 1000
+            val nowTotalRxBytes = TrafficStats.getUidRxBytes(uid)
+            val nowTimeStamp = android.os.SystemClock.elapsedRealtime()
+            val speed = if (lastTotalRxBytes < 0 || nowTotalRxBytes < lastTotalRxBytes) -1L
+            else (nowTotalRxBytes - lastTotalRxBytes) * 1000 / (nowTimeStamp - lastTimeStamp).coerceAtLeast(1L)
             lastTimeStamp = nowTimeStamp
             lastTotalRxBytes = nowTotalRxBytes
 

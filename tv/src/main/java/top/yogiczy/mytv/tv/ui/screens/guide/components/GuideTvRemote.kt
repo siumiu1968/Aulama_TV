@@ -1,7 +1,6 @@
 package top.yogiczy.mytv.tv.ui.screens.guide.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,7 +79,6 @@ private fun GuideTvRemoteWrapper(
         Box(
             modifier = modifier
                 .size(116.dp, 400.dp)
-                .border(1.dp, colorScheme.border, RoundedCornerShape(24.dp))
                 .background(colorScheme.surface, RoundedCornerShape(24.dp))
                 .padding(12.dp, 14.dp)
         ) {
@@ -107,7 +105,6 @@ private fun GuideTvRemoteKey(
         Box(
             modifier = modifier
                 .size(size)
-                .border(1.dp, colorScheme.onSurface, CircleShape)
                 .background(colorScheme.activeKeySurface, CircleShape)
         ) {
             Icon(
@@ -123,7 +120,6 @@ private fun GuideTvRemoteKey(
         Box(
             modifier = modifier
                 .size(size)
-                .border(1.dp, colorScheme.border, CircleShape)
                 .background(surfaceColor, CircleShape)
         ) {
             Icon(
@@ -157,7 +153,7 @@ private fun GuideTvRemoteHeader(modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .size(4.dp)
-                .background(colorScheme.border, CircleShape)
+                .background(colorScheme.okKeySurface, CircleShape)
         )
 
         GuideTvRemoteKey(
@@ -227,7 +223,6 @@ private fun GuideTvRemoteDirectionKey(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .size(96.dp)
-            .border(1.dp, colorScheme.border, CircleShape)
             .background(colorScheme.directionKeySurface, CircleShape)
     ) {
         Column(
@@ -281,7 +276,6 @@ private fun GuideTvRemoteOkKey(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .size(40.dp)
-            .border(1.dp, colorScheme.border, CircleShape)
             .background(colorScheme.okKeySurface, CircleShape)
     ) {
         GuideTvRemoteKey(
@@ -312,7 +306,7 @@ private fun GuideTvRemoteOtherKeys(modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .size(26.dp, 60.dp)
-                .border(1.dp, colorScheme.border, RoundedCornerShape(100.dp))
+                .background(colorScheme.keySurface, RoundedCornerShape(50))
         ) {
             Column(
                 modifier = Modifier.fillMaxSize(),
@@ -339,13 +333,13 @@ private fun GuideTvRemoteOtherKeys(modifier: Modifier = Modifier) {
             imageVector = Icons.AutoMirrored.Filled.VolumeMute,
             size = 20.dp,
             iconsSize = 12.dp,
-            iconColor = LocalGuideTvRemoteColorScheme.current.border,
+            iconColor = LocalGuideTvRemoteColorScheme.current.onSurface,
         )
 
         Box(
             modifier = Modifier
                 .size(26.dp, 60.dp)
-                .border(1.dp, colorScheme.border, RoundedCornerShape(100.dp))
+                .background(colorScheme.keySurface, RoundedCornerShape(50))
         ) {
             Column(
                 modifier = Modifier.fillMaxSize(),
@@ -398,14 +392,13 @@ private fun GuideTvRemoteExtraKey(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .size(40.dp, 20.dp)
-            .border(1.dp, colorScheme.border, RoundedCornerShape(100.dp))
+            .background(colorScheme.keySurface, RoundedCornerShape(50))
     )
 }
 
 private data class GuideTvRemoteColorScheme(
     val surface: Color,
     val onSurface: Color,
-    val border: Color,
     val keySurface: Color,
     val directionKeySurface: Color,
     val okKeySurface: Color,
@@ -413,13 +406,12 @@ private data class GuideTvRemoteColorScheme(
 )
 
 private val colorSchemeDark = GuideTvRemoteColorScheme(
-    surface = Color(0xFF131314),
-    onSurface = Color(0xFFC7C7C7),
-    border = Color(0xFF474747),
-    keySurface = Color(0xFF1F2020),
-    directionKeySurface = Color(0xFF1F1F1F),
-    okKeySurface = Color(0xFF2A2A2A),
-    activeKeySurface = Color(0xFF0842A0),
+    surface = Color(0xFF0C263F),
+    onSurface = Color(0xFFF9F9F7),
+    keySurface = Color(0xFF1C4468),
+    directionKeySurface = Color(0xFF1C4468),
+    okKeySurface = Color(0xFF30608B),
+    activeKeySurface = Color(0xFF1B70DF),
 )
 
 private val LocalGuideTvRemoteColorScheme = compositionLocalOf {
@@ -434,14 +426,15 @@ enum class GuideTvRemoteKeys(
 ) {
     OK(
         label = "確認鍵",
-        onTap = "打開選台界面；選擇頻道",
-        onLongPress = "打開設置界面；收藏/取消收藏頻道"
+        onTap = "開啟頻道列表或選台",
+        onDoubleTap = "切換下一條線路",
+        onLongPress = "開啟快捷選單，在頻道列表可加入或取消收藏"
     ),
-    Settings(label = "設置鍵", onTap = "打開設置界面"),
+    Settings(label = "選單鍵", onTap = "開啟快捷選單"),
     ArrowUp(label = "方向鍵上", onTap = "上一個頻道"),
     ArrowDown(label = "方向鍵下", onTap = "下一個頻道", onLongPress = "打開播放控制"),
-    ArrowLeft(label = "方向鍵左", onTap = "上一個線路", onLongPress = "打開節目單"),
-    ArrowRight(label = "方向鍵右", onTap = "下一個線路", onLongPress = "打開多線路"),
+    ArrowLeft(label = "方向鍵左", onLongPress = "開啟節目指南"),
+    ArrowRight(label = "方向鍵右", onLongPress = "選擇播放線路"),
     Back(label = "返回鍵", onTap = "返回", onDoubleTap = "退出應用");
 }
 

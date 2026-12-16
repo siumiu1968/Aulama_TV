@@ -1,16 +1,18 @@
 package top.yogiczy.mytv.tv.ui.screens.settings.components
 
+import top.yogiczy.mytv.tv.ui.material.LocalTvSounds
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.unit.sp
+import top.yogiczy.mytv.tv.ui.theme.tvFocusLift
+import top.yogiczy.mytv.tv.ui.theme.TvRowShape
+import top.yogiczy.mytv.tv.ui.theme.tvListColors
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Circle
@@ -23,7 +25,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -31,12 +36,31 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Border
+import androidx.tv.material3.Switch
+import androidx.tv.material3.SwitchDefaults
 import androidx.tv.material3.Text
 import top.yogiczy.mytv.tv.ui.material.LocalPopupManager
 import top.yogiczy.mytv.tv.ui.material.SimplePopup
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
 import top.yogiczy.mytv.tv.ui.utils.handleKeyEvents
+
+@Composable
+internal fun SettingsSwitch(checked: Boolean) {
+    // The row owns focus and input. Keep the thumb position and spoken state independent of colour.
+    Switch(
+        checked = checked,
+        onCheckedChange = null,
+        modifier = Modifier.semantics { stateDescription = if (checked) "開啟" else "關閉" },
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = Color(0xFF15834E),
+            checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = Color(0xFFCF3A49),
+            uncheckedBorderColor = Color.Transparent,
+        ),
+    )
+}
 
 @Composable
 fun SettingsListItem(
@@ -50,35 +74,35 @@ fun SettingsListItem(
     locK: Boolean = false,
     remoteConfig: Boolean = false,
 ) {
+    val input = LocalInputModeManager.current
+    val sounds = LocalTvSounds.current
     val popupManager = LocalPopupManager.current
     val focusRequester = remember { FocusRequester() }
-    val itemShape = RoundedCornerShape(14.dp)
+    val itemShape = TvRowShape
 
     var showPush by remember { mutableStateOf(false) }
 
+    val activate: () -> Unit = {
+        if (onSelected != null) onSelected()
+        else if (remoteConfig) {
+            popupManager.push(focusRequester, true)
+            showPush = true
+        }
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         ListItem(
             selected = false,
-            onClick = {},
+            onClick = {
+                if (input.inputMode == InputMode.Touch) sounds?.confirm()
+                activate()
+            },
             shape = ListItemDefaults.shape(shape = itemShape),
-            colors = ListItemDefaults.colors(
-                containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                focusedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                focusedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                pressedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                pressedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ),
-            scale = ListItemDefaults.scale(focusedScale = 1f),
-            border = ListItemDefaults.border(
-                focusedBorder = Border(
-                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                    shape = itemShape,
-                ),
-            ),
+            colors = tvListColors(),
+            scale = ListItemDefaults.scale(focusedScale = 1f, pressedScale = 1f),
             headlineContent = {
                 Text(
                     text = headlineContent,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -90,12 +114,13 @@ fun SettingsListItem(
                 ) {
                     trailingContent()
                     trailingIcon?.let {
-                        Icon(it, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Icon(it, contentDescription = null, modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
                     }
 
                     if (locK) {
                         Icon(
                             Icons.Default.Lock,
+                            tint = androidx.compose.ui.graphics.Color(0xFFFFC16C),
                             contentDescription = null,
                             modifier = Modifier.size(17.dp),
                         )
@@ -104,18 +129,19 @@ fun SettingsListItem(
                     if (remoteConfig) {
                         Icon(
                             Icons.AutoMirrored.Default.OpenInNew,
+                            tint = MaterialTheme.colorScheme.primary,
                             contentDescription = null,
                             modifier = Modifier.size(17.dp),
                         )
                     }
                 }
             },
-            supportingContent = {
-                supportingContent?.let {
+            supportingContent = supportingContent?.let { detail ->
+                @Composable {
                     Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = detail,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = androidx.tv.material3.LocalContentColor.current.copy(alpha = 0.90f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -123,26 +149,15 @@ fun SettingsListItem(
             },
             modifier = modifier
                 .fillMaxWidth()
-                .heightIn(min = 62.dp)
+                .heightIn(min = 52.dp)
+                .tvFocusLift(amount = 0f)
                 .focusRequester(focusRequester)
                 .handleKeyEvents(
-                    onSelect = {
-                        if (onSelected != null) onSelected()
-                        else if (remoteConfig) {
-                            popupManager.push(focusRequester, true)
-                            showPush = true
-                        }
-                    },
+                    onSelect = activate,
                     onLongSelect = { onLongSelected() },
                 ),
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(MaterialTheme.colorScheme.borderVariant.copy(alpha = 0.28f)),
-        )
     }
 
     SimplePopup(
@@ -172,8 +187,8 @@ fun SettingsListItem(
         trailingContent = {
             Text(
                 text = trailingContent,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.secondary,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                color = androidx.tv.material3.LocalContentColor.current,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
