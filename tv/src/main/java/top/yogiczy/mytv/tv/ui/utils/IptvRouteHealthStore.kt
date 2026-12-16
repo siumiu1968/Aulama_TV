@@ -125,10 +125,15 @@ object IptvRouteHealthStore {
                         it.averageStartupMs in 1..IptvPlaybackHealthPolicy.firstFrameTimeoutMs / 2
                 }
             val score = candidates.maxOf { performanceScore(it, now, route.quality, supports4k) }
+            val adjusted = when {
+                !stable && relayPairStalled(route.url, ids, health, networkScope, now) -> min(40.0, score)
+                deferUhd -> min(49.0, score)
+                else -> score
+            }
             RouteEvidence(
                 coolingDown = known.isNotEmpty() && known.all { isCoolingDown(it, now) },
                 stable = stable,
-                score = (if (deferUhd) min(49.0, score) else score) - autoSelectionPenalty(route.url),
+                score = adjusted - autoSelectionPenalty(route.url),
             )
         }
     }
@@ -339,6 +344,69 @@ object IptvRouteHealthStore {
     internal fun recentBufferPressure(record: IptvRouteHealth, now: Long): Boolean =
         record.lastBufferIssueAt > 0L && now - record.lastBufferIssueAt in 0L..BUFFER_ISSUE_PROFILE_EXPIRY_MS &&
             record.stableWatchSinceBufferIssueMs < 60_000L
+
+    // Two recent, failed buffering episodes on distinct regional relays
+    // suggest an upstream problem. Never mix networks, legacy records or a
+    // brief stall that recovered without failing the playback attempt.
+    internal fun relayPairStalled(
+        url: String,
+        transportIds: List<String>,
+        health: Map<String, IptvRouteHealth>,
+        networkScope: IptvNetworkScope?,
+        now: Long,
+    ): Boolean {
+        return stalledPairAt(url, transportIds, health, networkScope, now, 300_000L) != null
+    }
+
+    private fun stalledPairAt(
+        url: String,
+        transportIds: List<String>,
+        health: Map<String, IptvRouteHealth>,
+        networkScope: IptvNetworkScope?,
+        now: Long,
+        windowMs: Long,
+    ): Long? {
+        if (networkScope == null || networkScope == IptvNetworkScope.UNKNOWN) return null
+        var failedRelays = 0
+        var latest = 0L
+        for (id in transportIds.distinct()) {
+            val record = health[scopedCandidateKey(url, id, networkScope)] ?: continue
+            if (hasRecentStableSuccess(record, now)) return null
+            if (id.endsWith("_relay") && record.lastFailureAt == record.lastBufferIssueAt &&
+                now - record.lastFailureAt in 0L..windowMs && recentBufferPressure(record, now)
+            ) {
+                failedRelays++
+                latest = maxOf(latest, record.lastFailureAt)
+            }
+        }
+        return latest.takeIf { failedRelays >= 2 }
+    }
+
+    // A favourite stays saved. A second, stronger signal (one minute of
+    // healthy playback *after* both failures) can temporarily move the
+    // working source ahead of it on the next automatic live tune.
+    internal fun recoveredLiveOrder(
+        routes: List<ChannelRoute>,
+        order: List<Int>,
+        automaticLive: Boolean,
+        transportIds: List<String>,
+        health: Map<String, IptvRouteHealth>,
+        networkScope: IptvNetworkScope,
+        now: Long,
+    ): List<Int> {
+        if (!automaticLive || order.size < 2) return order
+        val failedAt = stalledPairAt(
+            routes[order.first()].url, transportIds, health, networkScope, now, 600_000L,
+        ) ?: return order
+        val recovered = order.drop(1).firstOrNull { index ->
+            transportIds.any { id ->
+                val key = scopedCandidateKey(routes[index].url, id, networkScope)
+                val record = health[key]
+                record != null && record.lastStableAt > failedAt && hasRecentStableSuccess(record, now)
+            }
+        } ?: return order
+        return listOf(recovered) + order.filterNot { it == recovered }
+    }
 
     internal fun performanceScore(
         health: IptvRouteHealth?,

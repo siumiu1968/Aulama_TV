@@ -9,9 +9,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import top.yogiczy.mytv.core.data.entities.channel.Channel
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme
@@ -22,6 +26,8 @@ import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelNumber
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
 import top.yogiczy.mytv.tv.ui.tooling.PreviewWithLayoutGrids
+
+private const val CHANNEL_CARD_SCALE = 0.90f
 
 @Composable
 fun ChannelTempScreen(
@@ -49,23 +55,33 @@ fun ChannelTempScreen(
             channelNumberProvider = { channelNumberProvider().toString().padStart(2, '0') },
         )
 
-        ChannelInfo(
+        // Keep the TV safe area unchanged. Measure the card at its new size
+        // so the text and logo render at native resolution.
+        val density = LocalDensity.current
+        val cardDensity = remember(density) {
+            Density(density.density * CHANNEL_CARD_SCALE, density.fontScale)
+        }
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = childPadding.start, bottom = childPadding.bottom)
-                .fillMaxWidth(0.60f)
-                .tvPanel()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            channelProvider = channelProvider,
-            channelUrlIdxProvider = channelUrlIdxProvider,
-            recentEpgProgrammeProvider = recentEpgProgrammeProvider,
-            guideLoading = guideLoading,
-            maxProgrammeLines = 2,
-            isInTimeShiftProvider = isInTimeShiftProvider,
-            currentPlaybackEpgProgrammeProvider = currentPlaybackEpgProgrammeProvider,
-            videoPlayerMetadataProvider = videoPlayerMetadataProvider,
-            showChannelLogoProvider = showChannelLogoProvider,
-        )
+                .fillMaxWidth(0.60f * CHANNEL_CARD_SCALE),
+        ) {
+            CompositionLocalProvider(LocalDensity provides cardDensity) {
+                ChannelInfo(
+                    modifier = Modifier.tvPanel().padding(horizontal = 20.dp, vertical = 14.dp),
+                    channelProvider = channelProvider,
+                    channelUrlIdxProvider = channelUrlIdxProvider,
+                    recentEpgProgrammeProvider = recentEpgProgrammeProvider,
+                    guideLoading = guideLoading,
+                    maxProgrammeLines = 2,
+                    isInTimeShiftProvider = isInTimeShiftProvider,
+                    currentPlaybackEpgProgrammeProvider = currentPlaybackEpgProgrammeProvider,
+                    videoPlayerMetadataProvider = videoPlayerMetadataProvider,
+                    showChannelLogoProvider = showChannelLogoProvider,
+                )
+            }
+        }
     }
 }
 

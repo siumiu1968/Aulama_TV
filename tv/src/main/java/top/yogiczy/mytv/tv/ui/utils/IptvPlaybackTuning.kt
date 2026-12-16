@@ -34,6 +34,7 @@ internal fun ijkBufferTuning(profile: IptvStabilityProfile): IjkBufferTuning = w
 
 internal fun isBufferingIssue(reason: String): Boolean = reason == "long-rebuffer" ||
     reason == "stall-threshold" ||
+    reason == "recovered-rebuffer" ||
     reason == "audio-underrun" ||
     reason == "ijk-playback-stalled" ||
     reason.startsWith("buffer-ratio:")

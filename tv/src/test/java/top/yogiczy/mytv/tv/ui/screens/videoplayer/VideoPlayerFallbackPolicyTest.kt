@@ -43,7 +43,20 @@ class VideoPlayerFallbackPolicyTest {
     }
 
     @Test
-    fun `4K Media3 failure always gives the same route one IJK attempt`() {
+    fun connectionFailuresBypassDecoderRetryOnlyWithAnAutomaticAlternative() {
+        fun fallback(name: String, backup: Boolean) = shouldTryPlaybackModeFallbackForRoute(
+            ChannelQuality.UHD_4K, IptvPlaybackMode.MEDIA3, name, 2001, backup,
+        )
+        assertFalse(fallback("ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", true))
+        assertFalse(fallback("ERROR_CODE_IO_BAD_HTTP_STATUS", true))
+        assertFalse(fallback("ERROR_CODE_IO_UNSPECIFIED", true))
+        assertTrue(fallback("ERROR_CODE_IO_UNSPECIFIED", false))
+        assertTrue(fallback("ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", false))
+        assertTrue(fallback("ERROR_CODE_DECODING_FAILED", true))
+    }
+
+    @Test
+    fun `4K Media3 failure without an alternative gives the same route one IJK attempt`() {
         assertTrue(
             shouldTryPlaybackModeFallbackForRoute(
                 quality = ChannelQuality.UHD_4K,

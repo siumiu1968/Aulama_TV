@@ -61,6 +61,7 @@ import top.yogiczy.mytv.tv.ui.utils.selectSoftRevisitRoute
 import top.yogiczy.mytv.tv.ui.utils.currentIptvNetworkScope
 import top.yogiczy.mytv.tv.ui.utils.isIptvNetworkHandover
 import top.yogiczy.mytv.tv.account.AulamaAccount
+import top.yogiczy.mytv.tv.account.RelayStandby
 import top.yogiczy.mytv.tv.account.AulamaPlaybackCandidate
 import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
 import top.yogiczy.mytv.tv.account.AulamaPlaybackPolicy
@@ -96,8 +97,9 @@ internal fun hasAutomaticStallAlternative(
     nextTransportAllowed: Boolean,
     probeAgeMs: Long,
     nextProbe: IptvRouteProbeStatus?,
+    nextSourceAllowed: Boolean = false,
 ): Boolean = when (preference) {
-    "auto" -> nextTransportAllowed
+    "auto" -> nextTransportAllowed || nextSourceAllowed
     AulamaPlaybackPolicy.DEFAULT_PREFERENCE_ID -> preferStallBackup(true, false, probeAgeMs, nextProbe)
     else -> false
 }
@@ -374,15 +376,44 @@ class MainContentState(
         // A stream that already decoded video but then ran dry for 12 s should
         // use a ready network alternative before reopening the very same URL.
         videoPlayerState.hasReadyStallBackup = {
-            val next = routeAttemptOrder.getOrNull(routeAttemptCursor + 1)
+            val next = remainingProbeViableRoutes(
+                routeAttemptOrder, routeAttemptCursor, routeProbeResults,
+            ).firstOrNull()
             !isManualRoute && _currentPlaybackEpgProgramme == null &&
                 currentIptvNetworkScope(context) == activeNetworkScope &&
                 hasAutomaticStallAlternative(
                     preference = playbackTransportPreferenceId,
                     nextTransportAllowed = nextAllowedTransport() != null,
+                    nextSourceAllowed = next != null && relayPlanAllowed(),
                     probeAgeMs = System.currentTimeMillis() - lastStartupProbeAt,
                     nextProbe = routeProbeResults.firstOrNull { it.routeIndex == next }?.status,
                 )
+        }
+
+        // Never probe beyond a preferred direct path, request a second plan,
+        // download segments, or write speculative successes to history.
+        videoPlayerState.confirmRelayStandby = standby@{ startup ->
+            val generation = transportResolutionGeneration
+            val cursor = transportAttemptCursor
+            val attempts = transportAttempts
+            fun valid() = generation == transportResolutionGeneration && cursor == transportAttemptCursor &&
+                attempts === transportAttempts && !isManualRoute && _currentPlaybackEpgProgramme == null &&
+                playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
+                currentIptvNetworkScope(context) == activeNetworkScope && videoPlayerState.isPlaybackForeground
+            if (!valid()) return@standby false
+            val ready = RelayStandby.firstReady(attempts.drop(cursor + 1)) {
+                RelayStandby.progressing(it, startup, ::valid)
+            } ?: return@standby false
+            if (!valid()) return@standby false
+            // Only reorder untried backups. The player still makes the final
+            // decision after checking generation, buffering and video progress.
+            if (attempts.getOrNull(cursor + 1) != ready) {
+                transportAttempts = attempts.toMutableList().apply {
+                    remove(ready)
+                    add(cursor + 1, ready)
+                }
+            }
+            true
         }
 
         videoPlayerState.onPlaybackIssueObserved { reason ->
@@ -444,7 +475,15 @@ class MainContentState(
                 settingsViewModel.iptvPlayableHostList -= getUrlHost(failedRoute.url)
             }
 
-            if (playNextRoute(forceSwitch = mustRecover)) {
+            val changeSource = shouldRecordHealth && reason == "long-rebuffer" &&
+                routeAttemptPass == 0 && !isManualRoute && _currentPlaybackEpgProgramme == null &&
+                playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
+                currentPlaybackTransport() == AulamaPlaybackTransport.RELAY &&
+                IptvRouteHealthStore.relayPairStalled(
+                    failedRoute.url, selectionTransportIds(), IptvRouteHealthStore.snapshot(),
+                    activeNetworkScope, System.currentTimeMillis(),
+                )
+            if (playNextRoute(forceSwitch = mustRecover, preferNewSource = changeSource)) {
                 val nextRoute = currentRouteOrNull()
                 val target = nextRoute?.quality?.label ?: "後備"
                 Snackbar.show("正在切換至 $target 線路")
@@ -1067,11 +1106,17 @@ class MainContentState(
     ): List<Int> {
         if (channel.routes.isEmpty()) return emptyList()
         val requested = requestedIndex?.let { getUrlIdx(channel.urlList, it) }
+        val health = IptvRouteHealthStore.snapshot()
+        val scope = currentIptvNetworkScope(context)
+        val transportIds = selectionTransportIds()
+        val now = System.currentTimeMillis()
         val ranked = IptvRouteHealthStore.rankedIndices(
             routes = channel.routes,
+            health = health,
+            now = now,
             supports4k = supportsHdrOutput,
-            transportIds = selectionTransportIds(),
-            networkScope = currentIptvNetworkScope(context),
+            transportIds = transportIds,
+            networkScope = scope,
         )
         val automaticOrder = orderRoutesForDisplay(
             routes = channel.routes,
@@ -1086,9 +1131,15 @@ class MainContentState(
             automaticIndices = automaticOrder,
             requestedIndex = requested,
         )
+        val liveOrder = IptvRouteHealthStore.recoveredLiveOrder(
+            channel.routes, mergedOrder,
+            requested == null && _currentPlaybackEpgProgramme == null && routeAttemptPass == 0 &&
+                playbackTransportPreferenceId == "auto" && AulamaAccount.manager.isSuperAdmin(),
+            transportIds, health, scope, now,
+        )
         return keepManualFourKFallbacksTogether(
             routes = channel.routes,
-            attemptOrder = mergedOrder,
+            attemptOrder = liveOrder,
             requestedIndex = requested,
         )
     }
@@ -1335,6 +1386,10 @@ class MainContentState(
                 )
             },
             learnedHealth = learnedHealth,
+            boundRelayRetry = retrying && routeAttemptPass == 0 &&
+                playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
+                attempt.transport == AulamaPlaybackTransport.RELAY && !isManualRoute &&
+                _currentPlaybackEpgProgramme == null,
             firstFrameTimeoutMs = IptvPlaybackHealthPolicy.firstFrameTimeoutMsFor(
                 quality = baseRoute.quality,
                 isRelay = attempt.transport == AulamaPlaybackTransport.RELAY,
@@ -1350,7 +1405,7 @@ class MainContentState(
             (transportAttempts[index].transport == AulamaPlaybackTransport.DIRECT || relayPlanAllowed())
     }
 
-    private fun playNextRoute(forceSwitch: Boolean = false): Boolean {
+    private fun playNextRoute(forceSwitch: Boolean = false, preferNewSource: Boolean = false): Boolean {
         if (!forceSwitch && !routeSelection.allowsSoftSwitch(_currentChannelUrlIdx)) return false
         val pending = transportResolutionJob
         if (forceSwitch && pending?.isActive == true &&
@@ -1370,8 +1425,17 @@ class MainContentState(
             }
             return true
         }
+        val viableRouteIndices = remainingProbeViableRoutes(
+            attemptOrder = routeAttemptOrder,
+            currentCursor = routeAttemptCursor,
+            results = routeProbeResults,
+        )
+        // Keep all remaining transports for a single source or a second pass.
         val nextTransport = nextAllowedTransport()
-        if (nextTransport != null) {
+        val switchSource = preferNewSource && viableRouteIndices.firstOrNull()?.let { index ->
+            _currentChannel.routes.getOrNull(index)?.url?.let { it != currentRouteOrNull()?.url }
+        } == true
+        if (nextTransport != null && !switchSource) {
             val baseRoute = currentRouteOrNull() ?: return false
             transportAttemptCursor = nextTransport
             val directRoute = withPlaybackProgramme(baseRoute)
@@ -1382,11 +1446,6 @@ class MainContentState(
             return finishRoutePass(forceSwitch)
         }
         val currentRoute = currentRouteOrNull() ?: return false
-        val viableRouteIndices = remainingProbeViableRoutes(
-            attemptOrder = routeAttemptOrder,
-            currentCursor = routeAttemptCursor,
-            results = routeProbeResults,
-        )
         if (viableRouteIndices.isEmpty()) return finishRoutePass(forceSwitch)
         var targetIndex = viableRouteIndices.first()
         if (!forceSwitch) {

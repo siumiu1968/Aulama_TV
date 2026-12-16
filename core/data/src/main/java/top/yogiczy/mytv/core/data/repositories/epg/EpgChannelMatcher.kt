@@ -10,6 +10,7 @@ import top.yogiczy.mytv.core.data.entities.channel.Channel
 object EpgChannelMatcher {
     private val translations = listOf(
         "无线" to "無綫",
+        "無線" to "無綫",
         "新闻" to "新聞",
         "电视" to "電視",
         "电台" to "電台",
@@ -52,7 +53,8 @@ object EpgChannelMatcher {
             key.contains("無綫新聞台") -> "無綫新聞台 (免費)"
             key.contains("明珠台") && !key.contains("劇集") -> "明珠台 (免費)"
             key.contains("翡翠台") && !key.contains("劇集") && !key.contains("娛樂") -> "翡翠台 (免費)"
-            key.startsWith("viutv") || key == "viu99" -> "ViuTV"
+            key.startsWith("viutvsix") || key.startsWith("viutv96") || key == "viu96" -> "ViuTVsix"
+            key == "viutv" || key.startsWith("viutv99") || key == "viu99" -> "ViuTV"
             key.contains("now新聞") || key.contains("now新聞台") -> "now新聞"
             Regex("hoy(?:tv)?76").containsMatchIn(key) -> "HOY 76"
             Regex("hoy(?:tv)?77").containsMatchIn(key) -> "HOY 77"

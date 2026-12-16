@@ -10,10 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -22,9 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
@@ -72,28 +70,29 @@ fun PlaybackTransportItemList(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             playbackTransportOptions.forEach { option ->
-                val selected = option.id == selectedOption.id
+                val isSelected = option.id == selectedOption.id
                 val focusRequester = remember(option.id) { FocusRequester() }
 
-                LaunchedEffect(selected) {
-                    if (selected) focusRequester.saveRequestFocus()
+                LaunchedEffect(isSelected) {
+                    if (isSelected) focusRequester.saveRequestFocus()
                 }
 
                 Surface(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp).tvFocusLift(shape = optionShape)
+                        .semantics { selected = isSelected }
                         .focusRequester(focusRequester)
                         .focusProperties {
                             sourceEntryFocusRequester?.let { down = it }
                         },
                     colors = ClickableSurfaceDefaults.colors(
-                        containerColor = if (selected) {
+                        containerColor = if (isSelected) {
                             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.48f)
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)
                         },
-                        contentColor = if (selected) {
+                        contentColor = if (isSelected) {
                             MaterialTheme.colorScheme.secondary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -114,16 +113,6 @@ fun PlaybackTransportItemList(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(4.dp)
-                                    .size(11.dp),
-                            )
-                        }
                         Text(
                             text = option.title,
                             style = MaterialTheme.typography.titleSmall,

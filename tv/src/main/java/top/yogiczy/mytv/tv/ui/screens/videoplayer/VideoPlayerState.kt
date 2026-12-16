@@ -19,6 +19,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,8 +56,14 @@ internal fun shouldTryPlaybackModeFallbackForRoute(
     currentMode: IptvPlaybackMode,
     errorCodeName: String,
     errorCode: Int,
+    backupAvailable: Boolean = false,
 ): Boolean =
-    (quality == ChannelQuality.UHD_4K && currentMode == IptvPlaybackMode.MEDIA3) ||
+    (quality == ChannelQuality.UHD_4K && currentMode == IptvPlaybackMode.MEDIA3 &&
+        !(backupAvailable && errorCodeName in setOf(
+            "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT",
+            // Media3 already used its bounded I/O retry before reporting this.
+            "ERROR_CODE_IO_BAD_HTTP_STATUS", "ERROR_CODE_IO_UNSPECIFIED",
+        ))) ||
         shouldTryPlaybackModeFallback(errorCodeName, errorCode)
 
 internal fun selectPlaybackModeForRoute(
@@ -206,7 +214,7 @@ internal fun liveCaptionOffsetAction(
 class VideoPlayerState(
     private var instance: VideoPlayer,
     private val context: android.content.Context,
-    private val coroutineScope: kotlinx.coroutines.CoroutineScope,
+    private val coroutineScope: CoroutineScope,
     private var defaultDisplayModeProvider: () -> VideoPlayerDisplayMode = { VideoPlayerDisplayMode.ORIGINAL },
 ) {
     private var currentRoute: ChannelRoute? = null
@@ -237,6 +245,8 @@ class VideoPlayerState(
     private var currentFirstFrameTimeoutMs = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
     private var degradedReported = false
     internal var hasReadyStallBackup: () -> Boolean = { false }
+    internal var confirmRelayStandby: suspend (Boolean) -> Boolean = { false }
+    private var standbyJob: Job? = null
     private var appInForeground by mutableStateOf(false)
     private var terminalRetryAction: (() -> Unit)? = null
     private var continuousHealthStartMs = 0L
@@ -305,6 +315,7 @@ class VideoPlayerState(
         preferredPlaybackMode: IptvPlaybackMode? = null,
         learnedHealth: IptvRouteHealth? = null,
         firstFrameTimeoutMs: Long = IptvPlaybackHealthPolicy.firstFrameTimeoutMs,
+        boundRelayRetry: Boolean = false,
     ) {
         if (!initialized) initialize()
         // Reject a callback posted by the previous attempt before terminal state is cleared.
@@ -326,7 +337,7 @@ class VideoPlayerState(
         attemptedPlaybackModes.clear()
         playbackGeneration += 1
         currentFirstFrameTimeoutMs = firstFrameTimeoutMs.coerceAtLeast(1_000L)
-        resetPlaybackHealthWindow()
+        resetPlaybackHealthWindow(boundRelayRetry)
         degradedReported = false
         currentRoute = route
         val mode = effectivePlaybackMode(
@@ -339,6 +350,7 @@ class VideoPlayerState(
         error = null
         retryMessage = if (retrying) "自動重試中" else null
         hasRenderedFirstFrame = false
+        isPlaying = false
         isBuffering = true
         continuousHealthStartMs = 0L
         attemptedPlaybackModes += mode
@@ -350,10 +362,12 @@ class VideoPlayerState(
     }
 
     fun pause() {
+        standbyJob?.cancel()
         instance.pause()
     }
 
     fun setAppForeground(foreground: Boolean) {
+        if (!foreground) standbyJob?.cancel()
         appInForeground = foreground
         instance.setPlaybackAllowed(foreground)
         if (foreground && currentRoute != null && !hasTerminalRetry) {
@@ -594,13 +608,51 @@ class VideoPlayerState(
         )
     }
 
-    private fun resetPlaybackHealthWindow() {
+    // This child never replaces the hard deadline. If the alternate playlist
+    // cannot be verified, the normal player/route recovery sequence still runs.
+    private fun CoroutineScope.watchStandby(generation: Int, startup: Boolean) {
+        standbyJob?.cancel()
+        standbyJob = launch {
+            val ready = try {
+                confirmRelayStandby(startup)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A faulty standby must never cancel the active player's watchdog.
+                false
+            }
+            if (!ready) return@launch
+            if (generation != playbackGeneration || !appInForeground || hasTerminalRetry ||
+                degradedReported || !isBuffering || isPlaying || hasRenderedFirstFrame == startup ||
+                !hasReadyStallBackup()
+            ) return@launch
+            if (startup && metadata.videoWidth > 0 && metadata.videoHeight > 0) return@launch
+            reportPlaybackDegraded(if (startup) "first-frame-timeout" else "long-rebuffer")
+        }
+    }
+
+    private fun resetPlaybackHealthWindow(boundRelayRetry: Boolean = false) {
         firstFrameHealthJob?.cancel()
         ratioHealthJob?.cancel()
         val generation = playbackGeneration
         playbackHealthWindow = IptvPlaybackHealthPolicy.start(System.currentTimeMillis())
         firstFrameHealthJob = coroutineScope.launch {
-            delay(currentFirstFrameTimeoutMs)
+            watchStandby(generation, startup = true)
+            val deadline = currentFirstFrameTimeoutMs
+            val checkpoint = IptvPlaybackHealthPolicy.longRebufferTimeoutMs
+            if (boundRelayRetry && deadline > checkpoint) {
+                delay(checkpoint)
+                if (generation != playbackGeneration || hasRenderedFirstFrame) return@launch
+                if (appInForeground && !degradedReported && !hasTerminalRetry &&
+                    IptvPlaybackHealthPolicy.unresponsiveRelayRetry(
+                        isBuffering, isPlaying, metadata.videoWidth, metadata.videoHeight, hasReadyStallBackup(),
+                    )
+                ) {
+                    reportPlaybackDegraded("first-frame-timeout")
+                    return@launch
+                }
+                delay(deadline - checkpoint)
+            } else delay(deadline)
             if (generation != playbackGeneration || hasRenderedFirstFrame) return@launch
             IptvPlaybackHealthPolicy.evaluate(
                 playbackHealthWindow,
@@ -632,6 +684,7 @@ class VideoPlayerState(
 
         val generation = playbackGeneration
         bufferingHealthJob = coroutineScope.launch {
+            watchStandby(generation, startup = false)
             delay(IptvPlaybackHealthPolicy.longRebufferTimeoutMs)
             if (
                 generation != playbackGeneration ||
@@ -848,6 +901,7 @@ class VideoPlayerState(
                     currentMode = playbackMode,
                     errorCodeName = ex.errorCodeName,
                     errorCode = ex.errorCode,
+                    backupAvailable = hasReadyStallBackup(),
                 ) &&
                 tryPlaybackModeFallback()
             ) {
@@ -879,6 +933,11 @@ class VideoPlayerState(
             if (it) error = null
             if (!it) bufferingHealthJob?.cancel()
             val now = System.currentTimeMillis()
+            // Sustained but self-healing stalls used to leave the route ranked as
+            // perfectly stable. Remember the pressure without interrupting recovery.
+            if (!it && appInForeground && hasRenderedFirstFrame && !degradedReported &&
+                IptvPlaybackHealthPolicy.recoveredSlowBuffer(playbackHealthWindow, now)
+            ) onPlaybackIssueObservedListeners.forEach { listener -> listener("recovered-rebuffer") }
             playbackHealthWindow = IptvPlaybackHealthPolicy.onBuffering(
                 playbackHealthWindow,
                 buffering = it,
@@ -963,6 +1022,8 @@ class VideoPlayerState(
         onErrorListeners.clear()
         onInterruptListeners.clear()
         hasReadyStallBackup = { false }
+        confirmRelayStandby = { false }
+        standbyJob?.cancel()
         onPlaybackIssueObservedListeners.clear()
         onPlaybackDegradedListeners.clear()
         bufferingHealthJob?.cancel()

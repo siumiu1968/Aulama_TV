@@ -12,6 +12,60 @@ class IptvRouteHealthStoreTest {
     private val now = 10_000_000L
 
     @Test
+    fun `resume a proven recovery temporarily without moving a manual selection`() {
+        val store = IptvRouteHealthStore
+        val wifi = IptvNetworkScope.WIFI
+        val routes = listOf(route("star", ChannelQuality.UHD_4K, 0), route("hd", ChannelQuality.FULL_HD, 1))
+        val ids = listOf("direct", "hk_relay", "jp_relay")
+        val failed = IptvRouteHealth(lastFailureAt = now - 90_000L, lastBufferIssueAt = now - 90_000L)
+        val records = ids.drop(1).associate { store.scopedCandidateKey("star", it, wifi) to failed }
+        val original = listOf(0, 1)
+        fun order(stableAt: Long, automatic: Boolean = true, time: Long = now) = store.recoveredLiveOrder(
+            routes, original, automatic, ids,
+            records + (store.scopedCandidateKey("hd", "direct", wifi) to
+                successfulHealth(2, 500L).copy(lastStableAt = stableAt)),
+            wifi, time,
+        )
+        assertEquals(listOf(1, 0), order(now))
+        assertEquals(original, order(now, automatic = false))
+        assertEquals(original, order(now - 100_000L))
+        assertEquals(original, order(0L))
+        assertEquals(original, order(now, time = now + 600_000L))
+    }
+
+    @Test
+    fun `multiple regions failing demotes the source without poisoning other networks`() {
+        val ids = listOf("direct", "hk_relay", "jp_relay", "sg_relay")
+        val wifi = IptvNetworkScope.WIFI
+        val store = IptvRouteHealthStore
+        fun key(id: String) = store.scopedCandidateKey("original", id, wifi)
+        val bad = successfulHealth(10, 500).copy(
+            lastBufferIssueAt = now - 2_000L, lastFailureAt = now - 2_000L, consecutiveFailures = 1,
+        )
+        val previous = successfulHealth(12, 700)
+        val records = mapOf(key("hk_relay") to bad, key("jp_relay") to bad, key("direct") to previous)
+        val routes = listOf(route("original", ChannelQuality.FULL_HD, 0), route("other", ChannelQuality.FULL_HD, 1))
+        assertTrue(store.relayPairStalled("original", ids, records, wifi, now))
+        assertEquals(listOf(1, 0), store.rankedIndices(routes, records, now, true, ids, wifi))
+        assertEquals(listOf(0, 1), store.rankedIndices(routes, records, now, true, ids, IptvNetworkScope.ETHERNET))
+        assertFalse(store.relayPairStalled("original", ids, records, wifi, now + 300_000L))
+        assertFalse(store.relayPairStalled("original", ids, records, null, now))
+        assertFalse(store.relayPairStalled("original", listOf("hk_relay", "hk_relay"), records, wifi, now))
+        assertFalse(store.relayPairStalled("original", ids, records + (
+            key("direct") to previous.copy(lastStableAt = now - 100L)
+        ), wifi, now))
+        assertFalse(store.relayPairStalled("original", ids, records + (
+            key("jp_relay") to bad.copy(stableWatchSinceBufferIssueMs = 60_000L)
+        ), wifi, now))
+        assertFalse(store.relayPairStalled("original", ids, records + (
+            key("jp_relay") to bad.copy(lastFailureAt = 0L)
+        ), wifi, now))
+        assertFalse(store.relayPairStalled("original", ids, mapOf(
+            key("hk_relay") to bad, key("direct") to bad, store.candidateKey("original", "jp_relay") to bad,
+        ), wifi, now))
+    }
+
+    @Test
     fun `recent stable Japan relay is tried before an old direct success`() {
         val url = "https://example.test/news.m3u8"
         val health = mapOf(

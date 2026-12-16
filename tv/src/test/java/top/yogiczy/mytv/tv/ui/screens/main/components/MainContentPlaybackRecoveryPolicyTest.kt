@@ -10,6 +10,12 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun automaticRelayCanRecoverToAnotherSourceAfterFinalTransport() {
+        assertTrue(hasAutomaticStallAlternative("auto", false, 60_000L, null, true))
+        assertFalse(hasAutomaticStallAlternative("hk_relay", false, 0L, null, true))
+        assertFalse(hasAutomaticStallAlternative("direct", false, 60_000L, null, true))
+    }
+
     @Test fun autoUsesTransportBackupsAndGuestsOnlyUseFreshPositiveProbes() {
         val ready = IptvRouteProbeStatus.AVAILABLE
         assertTrue(hasAutomaticStallAlternative("auto", true, 90_000L, null))

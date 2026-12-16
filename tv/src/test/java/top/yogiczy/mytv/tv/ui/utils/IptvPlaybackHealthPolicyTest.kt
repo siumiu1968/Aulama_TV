@@ -7,6 +7,27 @@ import org.junit.Test
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 
 class IptvPlaybackHealthPolicyTest {
+    @Test fun shortenOnlyAnUnresponsiveRetryWithAnotherOption() {
+        val policy = IptvPlaybackHealthPolicy
+        org.junit.Assert.assertTrue(policy.unresponsiveRelayRetry(true, false, 0, 0, true))
+        org.junit.Assert.assertFalse(policy.unresponsiveRelayRetry(true, false, 1920, 1080, true))
+        org.junit.Assert.assertFalse(policy.unresponsiveRelayRetry(true, false, 0, 0, false))
+        org.junit.Assert.assertFalse(policy.unresponsiveRelayRetry(true, true, 0, 0, true))
+        org.junit.Assert.assertFalse(policy.unresponsiveRelayRetry(false, false, 0, 0, true))
+    }
+
+    @Test fun correctedStallsInfluenceTheNextTuneWithoutForcingASwitch() {
+        val empty = IptvPlaybackHealthPolicy.start(1L)
+        val playing = IptvPlaybackHealthPolicy.onFirstFrame(empty, 300L)
+        val buffering = IptvPlaybackHealthPolicy.onBuffering(playing, true, 1_000L)
+        assertEquals(false, IptvPlaybackHealthPolicy.recoveredSlowBuffer(empty, 4_000))
+        assertEquals(false, IptvPlaybackHealthPolicy.recoveredSlowBuffer(buffering, 2_999))
+        assertTrue(IptvPlaybackHealthPolicy.recoveredSlowBuffer(buffering, 3_000))
+        assertNull(IptvPlaybackHealthPolicy.evaluate(buffering, 3_000))
+        assertTrue(isBufferingIssue("recovered-rebuffer"))
+        assertEquals(false, IptvPlaybackHealthPolicy.recoveredSlowBuffer(buffering, 13_000))
+    }
+
     @Test
     fun `direct 4K and relay both keep a thirty second first frame window`() {
         assertEquals(

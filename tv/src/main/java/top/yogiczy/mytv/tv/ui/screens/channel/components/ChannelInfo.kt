@@ -107,7 +107,11 @@ fun ChannelInfo(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     channel.name, modifier = Modifier.weight(1f),
-                    style = if (dense) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineLarge,
+                    style = if (dense) {
+                        MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 27.sp)
+                    } else {
+                        MaterialTheme.typography.headlineLarge.copy(fontSize = 30.sp, lineHeight = 38.sp)
+                    },
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 key(channel.id, channel.name, index) {
@@ -117,7 +121,7 @@ fun ChannelInfo(
             if (detail.isNotBlank()) {
                 Text(
                     text = detail,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 26.sp),
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 25.sp),
                     color = TvQuiet,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -195,7 +199,7 @@ fun ChannelInfoNetSpeed(
             else -> "${mbFormat.format(netSpeed / (1024 * 1024f))} MB/s"
         },
         modifier = modifier.sizeIn(minWidth = 112.dp),
-        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp),
+        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 26.sp),
         color = tint,
         maxLines = 1,
         softWrap = false,

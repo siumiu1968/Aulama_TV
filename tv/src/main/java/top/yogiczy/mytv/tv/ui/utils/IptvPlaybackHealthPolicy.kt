@@ -27,6 +27,13 @@ internal object IptvPlaybackHealthPolicy {
     const val bufferRatioWindowMs = 60_000L
     const val bufferRatioThreshold = 0.15
 
+    // A retry with no video format after a full rebuffer interval should
+    // not block a live station for another 18s. Keep decoder grace when
+    // video dimensions are already known, and on the final pass.
+    fun unresponsiveRelayRetry(
+        buffering: Boolean, playing: Boolean, width: Int, height: Int, hasBackup: Boolean,
+    ): Boolean = buffering && !playing && width <= 0 && height <= 0 && hasBackup
+
     fun firstFrameTimeoutMsFor(
         quality: ChannelQuality,
         isRelay: Boolean,
@@ -72,6 +79,11 @@ internal object IptvPlaybackHealthPolicy {
             state.copy(stallTimestampsMs = recentStalls)
         }
     }
+
+    fun recoveredSlowBuffer(state: IptvPlaybackHealthWindow, nowMs: Long): Boolean =
+        state.firstFrameAtMs != null && state.stallStartedAtMs?.let {
+            nowMs - it in 2_000L until longRebufferTimeoutMs
+        } == true
 
     fun onExternalStall(
         state: IptvPlaybackHealthWindow,
