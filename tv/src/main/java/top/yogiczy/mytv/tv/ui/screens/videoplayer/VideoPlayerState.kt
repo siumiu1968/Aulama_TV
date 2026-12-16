@@ -141,6 +141,7 @@ internal fun shouldTryFirstFrameDecoderFallback(
 
 internal fun shouldTryPlaybackModeFallbackForDegradation(reason: String): Boolean = reason !in setOf(
     "long-rebuffer",
+    "video-output-stalled",
     "ijk-slow-rendering",
     "ijk-av-sync-drift",
     "slow-rendering",

@@ -81,6 +81,8 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertTrue(requiresImmediatePlaybackRecovery("ijk-playback-stalled"))
         assertTrue(requiresImmediatePlaybackRecovery("ijk-decode-stalled"))
         assertTrue(requiresImmediatePlaybackRecovery("audio-underrun"))
+        assertTrue(requiresImmediatePlaybackRecovery("video-output-stalled"))
+        assertTrue(shouldReloadCurrentCandidate("video-output-stalled", alternateModeTried = true))
     }
 
     @Test

@@ -120,6 +120,7 @@ internal fun requiresImmediatePlaybackRecovery(reason: String): Boolean = when (
     IptvPlaybackHealthPolicy.reasonCode(IptvDegradationReason.LongRebuffer),
     "audio-underrun",
     "ijk-playback-stalled",
+    "video-output-stalled",
     "ijk-decode-stalled" -> true
     else -> false
 }
@@ -128,7 +129,7 @@ internal fun shouldReloadCurrentCandidate(
     reason: String,
     alternateModeTried: Boolean = false,
 ): Boolean =
-    !alternateModeTried && requiresImmediatePlaybackRecovery(reason) &&
+    (!alternateModeTried || reason == "video-output-stalled") && requiresImmediatePlaybackRecovery(reason) &&
         reason != IptvPlaybackHealthPolicy.reasonCode(IptvDegradationReason.FirstFrameTimeout)
 
 internal fun canStartRouteRevisit(currentPass: Int, routeCount: Int): Boolean =

@@ -80,6 +80,22 @@ private class StartupHlsPolicy : DefaultLoadErrorHandlingPolicy() {
             ?: super.getRetryDelayMsFor(loadErrorInfo)
 }
 
+// A live video can freeze even while the audio clock keeps advancing.
+// Count only complete playing intervals on a visible, valid video output.
+internal class VideoOutputWatch {
+    private var emptyIntervals = 0
+
+    fun reset() { emptyIntervals = 0 }
+
+    fun stalled(rendered: Int, progressMs: Long, visible: Boolean): Boolean {
+        if (!visible || rendered != 0 || progressMs !in 1_500L..5_000L) {
+            reset()
+            return false
+        }
+        return ++emptyIntervals >= 2
+    }
+}
+
 // The relay cuts 2 s segments but publishes them in batches, sometimes ~12 s apart.
 // Start behind the edge of the existing window. Do not wait for a full window to fill.
 internal fun liveTargetForPlayback(relay: Boolean, explicitOffsetMs: Long?): Long? =
@@ -562,17 +578,29 @@ class Media3VideoPlayer(
         recentAudioUnderruns.clear()
         playbackHealthJob = coroutineScope.launch {
             delay(5_000L)
-            val counters = videoPlayer.videoDecoderCounters ?: return@launch
+            var counters = videoPlayer.videoDecoderCounters ?: return@launch
             counters.ensureUpdated()
             var previousRendered = counters.renderedOutputBufferCount
             var previousDropped = counters.droppedBufferCount
             var previousPosition = videoPlayer.currentPosition
             var badSamples = 0
+            val output = VideoOutputWatch()
 
             while (!playbackHealthReported) {
                 delay(3_000L)
-                if (!videoPlayer.isPlaying || videoPlayer.playbackState != Player.STATE_READY) {
+                val active = videoPlayer.videoDecoderCounters
+                if (!videoPlayer.isPlaying || videoPlayer.playbackState != Player.STATE_READY ||
+                    active !== counters
+                ) {
                     badSamples = 0
+                    output.reset()
+                    if (active != null) {
+                        counters = active
+                        counters.ensureUpdated()
+                        previousRendered = counters.renderedOutputBufferCount
+                        previousDropped = counters.droppedBufferCount
+                        previousPosition = videoPlayer.currentPosition
+                    }
                     continue
                 }
                 counters.ensureUpdated()
@@ -581,6 +609,14 @@ class Media3VideoPlayer(
                 val frameDelta = renderedDelta + droppedDelta
                 val droppedRatio = if (frameDelta > 0) droppedDelta.toFloat() / frameDelta else 0f
                 val progressDelta = (videoPlayer.currentPosition - previousPosition).coerceAtLeast(0L)
+                val visible = renderedDelta == 0 && videoPlayer.videoFormat != null &&
+                    (currentSurfaceView?.let { it.isShown && it.holder.surface?.isValid == true } == true ||
+                        currentTextureView?.let { it.isShown && it.isAvailable } == true)
+                if (output.stalled(renderedDelta, progressDelta, visible)) {
+                    playbackHealthReported = true
+                    triggerPlaybackDegraded("video-output-stalled")
+                    return@launch
+                }
                 val unhealthy = (frameDelta >= 20 && droppedRatio >= 0.18f) ||
                     (renderedDelta < 8 && progressDelta < 1_500L)
 
