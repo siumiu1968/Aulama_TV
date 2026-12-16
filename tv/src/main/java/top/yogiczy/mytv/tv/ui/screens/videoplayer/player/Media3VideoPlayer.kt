@@ -20,7 +20,6 @@ import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -134,7 +133,8 @@ internal class AudioUnderrunWindow {
 // Count a real start once per prepare, irrespective of callback order.
 internal class LiveVideoStart {
     private var picture = false
-    private var started = false
+    var started = false
+        private set
     private var expiredSamples = 0
     private var recoveredWindow = false
 
@@ -255,6 +255,14 @@ class Media3VideoPlayer(
             .writeTimeout(Configs.videoPlayerLoadTimeout, TimeUnit.MILLISECONDS)
             .build()
 
+    private val liveBuffer = LiveBuffer(
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+    )
+
+    private fun adaptiveLive() = liveStart.started && liveOffsetTargetMs == null &&
+        videoPlayer.playWhenReady && videoPlayer.isCurrentMediaItemLive && !videoPlayer.isPlayingAd &&
+        currentRoute?.url?.contains("playseek=", ignoreCase = true) != true
+
     private val videoPlayer by lazy {
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory =
@@ -268,20 +276,10 @@ class Media3VideoPlayer(
             )
 
         val bufferTuning = media3BufferTuning(stabilityProfile, relayHls)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                bufferTuning.minBufferMs,
-                bufferTuning.maxBufferMs,
-                bufferTuning.bufferForPlaybackMs,
-                bufferTuning.bufferForPlaybackAfterRebufferMs,
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-
         ExoPlayer
             .Builder(context)
             .setRenderersFactory(renderersFactory)
-            .setLoadControl(loadControl)
+            .setLoadControl(LiveLoadControl(bufferTuning, liveBuffer))
             .build()
             .apply { playWhenReady = false }
     }
@@ -422,6 +420,7 @@ class Media3VideoPlayer(
     private var liveStart = LiveVideoStart()
 
     private fun prepareInternal(route: ChannelRoute, contentType: Int? = null) {
+        liveBuffer.reset()
         liveStart = LiveVideoStart()
         playbackHealthJob?.cancel()
         playbackHealthReported = false
@@ -518,6 +517,7 @@ class Media3VideoPlayer(
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_BUFFERING) {
+                if (adaptiveLive()) liveBuffer.rebuffer()
                 triggerBuffering(true)
             } else if (playbackState == Player.STATE_READY) {
                 triggerReady()
@@ -565,6 +565,7 @@ class Media3VideoPlayer(
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            liveBuffer.reset()
             onSupplyDiscontinuity()
         }
 
@@ -659,6 +660,12 @@ class Media3VideoPlayer(
             loadEventInfo: LoadEventInfo,
             mediaLoadData: MediaLoadData,
         ) {
+            if (mediaLoadData.dataType == C.DATA_TYPE_MEDIA && loadEventInfo.bytesLoaded > 0 &&
+                mediaLoadData.mediaStartTimeMs != C.TIME_UNSET && mediaLoadData.mediaEndTimeMs != C.TIME_UNSET &&
+                eventTime.timeline == videoPlayer.currentTimeline && adaptiveLive()
+            ) {
+                liveBuffer.segment(mediaLoadData.mediaEndTimeMs - mediaLoadData.mediaStartTimeMs, loadEventInfo.loadDurationMs)
+            }
             if (!relayHls || (receivedRelayPlaylist && !firstSegment)) return
             if (mediaLoadData.dataType == C.DATA_TYPE_MANIFEST && !receivedRelayPlaylist) {
                 receivedRelayPlaylist = true
