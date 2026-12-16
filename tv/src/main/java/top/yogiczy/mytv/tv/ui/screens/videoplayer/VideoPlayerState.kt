@@ -29,6 +29,7 @@ import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJKVideoPlayer
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_AUDIO_ONLY_STARTUP
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_STARTUP_SEEK_LOOP
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LeTvVideoPlayer
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.RelayDrainMonitor
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.Media3VideoPlayer
@@ -323,6 +324,7 @@ class VideoPlayerState(
         firstFrameTimeoutMs: Long = IptvPlaybackHealthPolicy.firstFrameTimeoutMs,
         boundRelayRetry: Boolean = false,
         opening: okhttp3.Interceptor? = null,
+        fastHandshakeFallback: Boolean = false,
     ) {
         if (!initialized) initialize()
         // Reject a callback posted by the previous attempt before terminal state is cleared.
@@ -361,7 +363,7 @@ class VideoPlayerState(
         isBuffering = true
         continuousHealthStartMs = 0L
         attemptedPlaybackModes += mode
-        prepareWithMode(route, mode, opening)
+        prepareWithMode(route, mode, opening, fastHandshakeFallback)
     }
 
     fun play() {
@@ -811,12 +813,20 @@ class VideoPlayerState(
         }
     }
 
-    private fun prepareWithMode(route: ChannelRoute, mode: IptvPlaybackMode, opening: okhttp3.Interceptor? = null) {
+    private fun prepareWithMode(
+        route: ChannelRoute,
+        mode: IptvPlaybackMode,
+        opening: okhttp3.Interceptor? = null,
+        fastHandshakeFallback: Boolean = false,
+    ) {
         metadata = VideoPlayer.Metadata()
         requiresSurfaceView = route.quality == ChannelQuality.UHD_4K ||
             mode == IptvPlaybackMode.MEDIA3
         replacePlayerForSession(mode)
-        (instance as? Media3VideoPlayer)?.opening = opening
+        (instance as? Media3VideoPlayer)?.let {
+            it.opening = opening
+            it.fastHandshakeFallback = fastHandshakeFallback
+        }
         preparedMedia3LiveOffsetItem = if (mode == IptvPlaybackMode.MEDIA3) {
             LiveCaptionMediaItemKey(route.url, liveOffsetTargetMs)
         } else {
@@ -1019,7 +1029,7 @@ class VideoPlayerState(
         }
         source.onPlaybackDegraded { reason ->
             if (!acceptsSourceCallback()) return@onPlaybackDegraded
-            if (reason == IJK_AUDIO_ONLY_STARTUP) {
+            if (reason == IJK_AUDIO_ONLY_STARTUP || reason == IJK_STARTUP_SEEK_LOOP) {
                 // Only change decoder on this same direct route. Never spend the
                 // route/relay retry budget or report this as a playback success.
                 if (appInForeground && !hasRenderedFirstFrame && !degradedReported &&

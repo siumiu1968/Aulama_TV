@@ -1550,6 +1550,11 @@ class MainContentState(
             },
             learnedHealth = learnedHealth,
             opening = opening.takeIf { route.relayHls },
+            fastHandshakeFallback = attempt.transport == AulamaPlaybackTransport.DIRECT &&
+                !isManualRoute && _currentPlaybackEpgProgramme == null && !Configs.hasUserPlayerChoice &&
+                routeAttemptPass == 0 && remainingProbeViableRoutes(
+                    routeAttemptOrder, routeAttemptCursor, routeProbeResults,
+                ).isNotEmpty(),
             boundRelayRetry = retrying && routeAttemptPass == 0 &&
                 playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
                 attempt.transport == AulamaPlaybackTransport.RELAY && !isManualRoute &&

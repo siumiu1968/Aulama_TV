@@ -36,6 +36,8 @@ import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.util.EventLogger
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
@@ -58,6 +60,25 @@ import top.yogiczy.mytv.tv.account.StrictAulamaHttpClient
 import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
 import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
+
+// Only a direct, automatic first pass with a backup opts in. Let one transient
+// handshake close recover, then return control to normal route selection.
+internal fun startupHandshakeDelayMs(error: Throwable, count: Int, rendered: Boolean): Long? {
+    if (rendered || generateSequence(error) { it.cause }.take(10).none { it is SSLHandshakeException }) {
+        return null
+    }
+    return if (count == 1) 200L else C.TIME_UNSET
+}
+
+@OptIn(UnstableApi::class)
+private class StartupHlsPolicy : DefaultLoadErrorHandlingPolicy() {
+    @Volatile var rendered = false
+
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        startupHandshakeDelayMs(loadErrorInfo.exception, loadErrorInfo.errorCount, rendered)
+            ?: super.getRetryDelayMsFor(loadErrorInfo)
+}
 
 // The relay cuts 2 s segments but publishes them in batches, sometimes ~12 s apart.
 // Start behind the edge of the existing window. Do not wait for a full window to fill.
@@ -205,6 +226,8 @@ class Media3VideoPlayer(
 
     private val mediaHttpClient by lazy { playbackClient(OkHttp.client.newBuilder()) }
     internal var opening: okhttp3.Interceptor? = null
+    internal var fastHandshakeFallback = false
+    private val startupPolicy = StartupHlsPolicy()
     private val relayHttpClient by lazy {
         playbackClient(StrictAulamaHttpClient.relayBuilder().apply { opening?.let { addInterceptor(it) } })
     }
@@ -328,6 +351,9 @@ class Media3VideoPlayer(
         return when (val type = contentType ?: Util.inferContentType(uri)) {
             C.CONTENT_TYPE_HLS -> {
                 val factory = HlsMediaSource.Factory(dataSourceFactory)
+                if (fastHandshakeFallback && !route.relayHls) {
+                    factory.setLoadErrorHandlingPolicy(startupPolicy)
+                }
                 if (route.relayHls) {
                     // Default 3.5 target durations can expire between two normal batches.
                     // The independent 12 s playback-stall watchdog remains active.
@@ -518,6 +544,7 @@ class Media3VideoPlayer(
         }
 
         override fun onRenderedFirstFrame() {
+            startupPolicy.rendered = true
             checkStart(rendered = true)
         }
 

@@ -28,6 +28,33 @@ private const val PLAYBACK_HEALTH_BAD_SAMPLE_LIMIT = 3
 private const val PLAYBACK_HEALTH_MAX_AV_DRIFT_SECONDS = 0.75f
 internal const val IJK_AUDIO_ONLY_STARTUP = "ijk-audio-only-startup"
 
+internal const val IJK_STARTUP_SEEK_LOOP = "ijk-startup-seek-loop"
+
+// Live playback never requests a seek. Some TS inputs repeatedly report
+// seek completion after decoding starts but never present a video frame.
+internal class IjkStartupSeekLoop {
+    private var decodedAt: Long? = null
+    private var lastSeek: Long? = null
+    private var count = 0
+    private var finished = false
+
+    fun decoded(now: Long) {
+        if (decodedAt == null) decodedAt = now
+    }
+
+    fun rendered() { finished = true }
+
+    fun seekCompleted(now: Long): Boolean {
+        val start = decodedAt ?: return false
+        if (finished) return false
+        if (lastSeek?.let { now - it > 1_500L } == true) count = 0
+        lastSeek = now
+        if (++count < 5 || now - start < 4_000L) return false
+        finished = true
+        return true
+    }
+}
+
 internal data class IjkStartupVideo(
     val packets: Long,
     val queuedMs: Long,
@@ -169,6 +196,7 @@ class IJKVideoPlayer(
 
     private var currentRoute: ChannelRoute? = null
     private var startupBuffering: IjkStartupBuffering? = null
+    private var startupSeeks: IjkStartupSeekLoop? = null
     private var retryCount = 0
     private val maxRetryCount = 1
 
@@ -363,10 +391,19 @@ class IJKVideoPlayer(
     
     private val playerListener = object : IMediaPlayer.OnPreparedListener,
         IMediaPlayer.OnInfoListener,
+        IMediaPlayer.OnSeekCompleteListener,
         IMediaPlayer.OnErrorListener,
         IMediaPlayer.OnVideoSizeChangedListener,
         IMediaPlayer.OnCompletionListener {
         
+        override fun onSeekComplete(mp: IMediaPlayer?) {
+            if (canStartPlayback && currentSurface?.isValid == true &&
+                startupSeeks?.seekCompleted(SystemClock.elapsedRealtime()) == true
+            ) {
+                triggerPlaybackDegraded(IJK_STARTUP_SEEK_LOOP)
+            }
+        }
+
         override fun onPrepared(mp: IMediaPlayer?) {
             val mediaInfo = runCatching { ijkPlayer.mediaInfo }.getOrNull()
             val audioStream = mediaInfo?.mMeta?.mAudioStream
@@ -378,6 +415,10 @@ class IJKVideoPlayer(
             }
             if (mediaInfo?.mMeta?.mVideoStream != null && currentRoute?.quality != ChannelQuality.UHD_4K) {
                 startupBuffering = IjkStartupBuffering()
+                val route = currentRoute
+                if (route != null && !route.relayHls && !isLikelyHlsStreamUrl(route.url) &&
+                    !forceSoftwareDecode && !Configs.hasUserPlayerChoice
+                ) startupSeeks = IjkStartupSeekLoop()
             }
             updateFrameRateHint()
             triggerReady()
@@ -399,7 +440,10 @@ class IJKVideoPlayer(
         override fun onInfo(mp: IMediaPlayer?, what: Int, extra: Int): Boolean {
             when (what) {
                 IMediaPlayer.MEDIA_INFO_AUDIO_RENDERING_START -> startupBuffering?.onAudio()
-                IMediaPlayer.MEDIA_INFO_VIDEO_DECODED_START -> startupBuffering = null
+                IMediaPlayer.MEDIA_INFO_VIDEO_DECODED_START -> {
+                    startupBuffering = null
+                    startupSeeks?.decoded(SystemClock.elapsedRealtime())
+                }
                 IMediaPlayer.MEDIA_INFO_BUFFERING_START -> {
                     startupBuffering?.onStart()
                     triggerBuffering(true)
@@ -422,6 +466,7 @@ class IJKVideoPlayer(
                     }
                 }
                 IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
+                    startupSeeks?.rendered()
                     startupBuffering = null
                     retryCount = 0
                     updateFrameRateHint()
@@ -465,6 +510,7 @@ class IJKVideoPlayer(
         ijkPlayer.apply {
             setOnPreparedListener(playerListener)
             setOnInfoListener(playerListener)
+            setOnSeekCompleteListener(playerListener)
             setOnErrorListener(playerListener)
             setOnVideoSizeChangedListener(playerListener)
             setOnCompletionListener(playerListener)
@@ -473,6 +519,7 @@ class IJKVideoPlayer(
 
     override fun release() {
         startupBuffering = null
+        startupSeeks = null
         playbackAttemptGeneration += 1
         retryJob?.cancel()
         retryJob = null
@@ -490,6 +537,7 @@ class IJKVideoPlayer(
 
     private fun prepareRoute(route: ChannelRoute, resetRetryBudget: Boolean) {
         startupBuffering = null
+        startupSeeks = null
         playbackAttemptGeneration += 1
         retryJob?.cancel()
         retryJob = null
@@ -553,6 +601,7 @@ class IJKVideoPlayer(
 
     override fun stop() {
         startupBuffering = null
+        startupSeeks = null
         playbackAttemptGeneration += 1
         retryJob?.cancel()
         retryJob = null
