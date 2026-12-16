@@ -4,7 +4,11 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -165,25 +169,118 @@ internal class AulamaAccountManager(
         gateway.putSync(token, expectedRevision, payload)
     }
 
+    // Only a real tune may refresh a login or bind a bearer for playback.
+    internal class PreparedPlan(
+        val session: AulamaAccountState.SignedIn,
+        val url: String,
+        val referrer: String?,
+        val userAgent: String?,
+        val createdAt: Long,
+        val candidates: List<AulamaPlanCandidate>,
+    ) {
+        var opening: RelayOpening? = null
+    }
+
+    internal suspend fun prepareOpening(plan: PreparedPlan, id: String, userAgent: String): RelayOpening? {
+        val candidate = plan.candidates.firstOrNull { it.id == id } ?: return null
+        val token = tokenMutex.withLock {
+            accessToken?.takeIf { plan.session === _state.value && isSuperAdmin() &&
+                nowMs() + ACCESS_TOKEN_EARLY_REFRESH_MS < accessTokenExpiresAtMs }
+        } ?: return null
+        return RelayStandby.opening(candidate, token, userAgent, nowMs)
+    }
+
+    internal suspend fun prepareRelayPlan(url: String, referrer: String?, userAgent: String?): PreparedPlan? {
+        val session = _state.value as? AulamaAccountState.SignedIn ?: return null
+        if (!session.profile.isSuperAdmin) return null
+        val started = nowMs()
+        val token = tokenMutex.withLock {
+            accessToken?.takeIf { started + ACCESS_TOKEN_EARLY_REFRESH_MS + PLAN_TTL_MS < accessTokenExpiresAtMs }
+        } ?: return null
+        val plan = try {
+            gateway.resolveRelayPlan(token, url, referrer, userAgent)
+        } catch (_: IOException) {
+            return null
+        }
+        currentCoroutineContext().ensureActive()
+        if (session !== _state.value || plan.none { it.transport == AulamaPlaybackTransport.RELAY }) return null
+        return PreparedPlan(session, url, referrer, userAgent, started, plan)
+    }
+
+    // A slow plan must not strand a proven relay behind the direct timeout.
+    // Only the idempotent GET can overlap. Both calls share the outer tune
+    // deadline, and cancellation propagates to the underlying OkHttp calls.
+    internal suspend fun resolveSlowPlan(
+        session: AulamaAccountState.SignedIn,
+        hedgeAfterMs: Long = 1_100L,
+        getPlan: suspend () -> List<AulamaPlanCandidate>,
+    ): List<AulamaPlanCandidate> = coroutineScope {
+        val primary = async { getPlan() }
+        val early = withTimeoutOrNull(hedgeAfterMs) { primary.await() }
+        if (early != null) return@coroutineScope early
+        if (session !== _state.value || !isSuperAdmin()) {
+            primary.cancel()
+            return@coroutineScope emptyList()
+        }
+        val backup = async {
+            try {
+                getPlan()
+            } catch (e: AulamaAccountApiException) {
+                throw e
+            } catch (_: IOException) {
+                primary.await()
+            }
+        }
+        try {
+            select {
+                primary.onAwait { it }
+                backup.onAwait { it }
+            }
+        } finally {
+            primary.cancel()
+            backup.cancel()
+        }
+    }
+
     internal suspend fun playbackCandidates(
         url: String,
         referrer: String?,
         userAgent: String?,
+        prepared: PreparedPlan? = null,
+        knownRelay: Boolean = false,
+        trace: (String) -> Unit = {},
     ): List<AulamaPlaybackCandidate> {
         val signedIn = _state.value as? AulamaAccountState.SignedIn
             ?: return AulamaPlaybackPolicy.candidates(url, false, emptyList())
         if (!signedIn.profile.isSuperAdmin) {
             return AulamaPlaybackPolicy.candidates(url, false, emptyList())
         }
+        val start = nowMs()
         val plan = try {
             withAccessToken { token ->
-                val candidates = gateway.resolveRelayPlan(token, url, referrer, userAgent)
+                val tokenReady = nowMs()
+                val candidates = prepared?.takeIf {
+                    it.session === _state.value && nowMs() - it.createdAt in 0L..PLAN_TTL_MS &&
+                        it.url == url && it.referrer == referrer && it.userAgent == userAgent
+                }?.candidates
+                val session = _state.value as? AulamaAccountState.SignedIn
+                if (session?.profile?.id != signedIn.profile.id || !isSuperAdmin()) return@withAccessToken emptyList()
+                var requests = 0
+                val fetch = suspend {
+                    requests++
+                    gateway.resolveRelayPlan(token, url, referrer, userAgent)
+                }
+                val resolved = try {
+                    candidates ?: if (knownRelay) resolveSlowPlan(session, getPlan = fetch) else fetch()
+                } finally {
+                    trace("tokenMs=${tokenReady - start} planMs=${nowMs() - tokenReady} requests=$requests")
+                }
                 currentCoroutineContext().ensureActive()
                 // A cancelled request or a response from a previous login must not
                 // repopulate the authorization map after the session has changed.
-                if (accountOwnerId() != signedIn.profile.id || !isSuperAdmin()) return@withAccessToken emptyList()
-                candidates.forEach { AulamaPlaybackAuthorization.bind(it, token) }
-                candidates
+                if (session !== _state.value || !isSuperAdmin()) return@withAccessToken emptyList()
+                resolved.forEach { AulamaPlaybackAuthorization.bind(it, token) }
+                resolved
             }.orEmpty()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -437,6 +534,7 @@ internal class AulamaAccountManager(
     }
 
     private companion object {
+        const val PLAN_TTL_MS = 20_000L
         const val ACCESS_TOKEN_EARLY_REFRESH_MS = 60_000L
     }
 }

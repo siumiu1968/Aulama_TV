@@ -3,10 +3,61 @@ package top.yogiczy.mytv.tv.account
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.Protocol
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 class RelayStandbyTest {
     private fun playlist(start: Long, count: Int) = "#EXTM3U\r\n#EXT-X-MEDIA-SEQUENCE:$start\r\n" +
         (1..count).joinToString("") { "#EXTINF:2.0,\r\nsegment-$it.ts\r\n" }
+
+    @Test fun onlyRelayManifestEndpointsAreEligible() {
+        assertTrue(RelayStandby.isPlaylistPath("/hermes-auth/iptv/hls"))
+        assertTrue(RelayStandby.isPlaylistPath("/hermes-api/iptv/hls"))
+        assertFalse(RelayStandby.isPlaylistPath("/hermes-auth/iptv/hls-segment"))
+        assertFalse(RelayStandby.isPlaylistPath("/hermes-auth/iptv/proxy"))
+    }
+
+    @Test fun playlistIsSingleUseAndNeverCrossesUrlsHeadersOrSessions() {
+        var time = 0L
+        val original = Request.Builder().url("https://example.test/manifest")
+            .header("Authorization", "test-session").header("User-Agent", "test-agent").build()
+        fun opening() = RelayOpening(Response.Builder().request(original)
+            .protocol(Protocol.HTTP_1_1).code(200).message("OK").body(playlist(1, 5).toResponseBody()).build()
+        ) { time }
+        val one = opening()
+        one.take(original)!!.use { assertEquals(playlist(1, 5), it.body!!.string()) }
+        assertNull(one.take(original))
+        assertNull(opening().take(original.newBuilder().url("https://example.test/other").build()))
+        assertNull(opening().take(original.newBuilder().header("Authorization", "other").build()))
+        assertNull(opening().take(original.newBuilder().removeHeader("Authorization").build()))
+        assertNull(opening().take(original.newBuilder().header("Range", "bytes=0-10").build()))
+        assertNull(opening().take(original.newBuilder().header("User-Agent", "other").build()))
+        val late = opening()
+        time += 2_001
+        assertNull(late.take(original))
+    }
+
+    @Test fun startupNeedsRealProgressAndRetainsLongSegmentFallback() = runBlocking {
+        suspend fun verify(sequences: List<Long>, elapsed: Long) {
+            val pending = sequences.iterator()
+            var time = 0L
+            assertTrue(RelayStandby.confirm(true, { true }, wait = { time += it }) {
+                RelayStandby.Window(pending.next(), 4)
+            })
+            assertEquals(elapsed, time)
+            assertFalse(pending.hasNext())
+        }
+        verify(listOf(10L, 11L), 2_900L)
+        verify(listOf(10L, 10L, 11L), 6_400L)
+        var reads = 0
+        assertFalse(RelayStandby.confirm(true, { reads < 2 }, wait = {}) {
+            reads++
+            RelayStandby.Window(10L, 4)
+        })
+        assertEquals(2, reads)
+    }
 
     @Test fun aSlowOrDeadBackupDoesNotBlockTheSecondRelay() = runBlocking {
         val relays = listOf("hk", "sg", "jp").map {

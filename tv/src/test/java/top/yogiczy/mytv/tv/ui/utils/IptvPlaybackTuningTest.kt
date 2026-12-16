@@ -13,6 +13,16 @@ class IptvPlaybackTuningTest {
     }
 
     @Test
+    fun `relay can start sooner without reducing the steady state or rebuffer reserve`() {
+        for (profile in IptvStabilityProfile.values()) {
+            val normal = media3BufferTuning(profile)
+            val relay = media3BufferTuning(profile, relayHls = true)
+            assertEquals(normal.copy(bufferForPlaybackMs = relay.bufferForPlaybackMs), relay)
+            assertTrue(relay.bufferForPlaybackMs in 750 until normal.bufferForPlaybackMs)
+        }
+    }
+
+    @Test
     fun `both IJK profiles use bounded packet buffering and stable mode absorbs jitter`() {
         assertEquals(IjkBufferTuning(512 * 1024L, 0, 1), ijkBufferTuning(IptvStabilityProfile.FAST_START))
         assertEquals(IjkBufferTuning(2 * 1024 * 1024L, 0, 1), ijkBufferTuning(IptvStabilityProfile.STABLE_LIVE))

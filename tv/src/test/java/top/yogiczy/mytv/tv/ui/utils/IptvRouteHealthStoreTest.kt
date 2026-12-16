@@ -12,6 +12,152 @@ class IptvRouteHealthStoreTest {
     private val now = 10_000_000L
 
     @Test
+    fun untestedDirectIsOnlyTriedForHttpsHdDuringAPairedOutage() {
+        val store = IptvRouteHealthStore
+        val wifi = IptvNetworkScope.WIFI
+        val ids = listOf("direct", "hk_relay", "jp_relay")
+        val hd = route("https://example.test/live", ChannelQuality.FULL_HD, 0)
+        val failed = IptvRouteHealth(lastFailureAt = now - 2_000, lastBufferIssueAt = now - 2_000)
+        val stalled = ids.drop(1).associate { store.scopedCandidateKey(hd.url, it, wifi) to failed }
+        val key = store.scopedCandidateKey(hd.url, "direct", wifi)
+        fun trial(r: ChannelRoute = hd, records: Map<String, IptvRouteHealth> = stalled, t: Long = now) =
+            store.tryDirectDuringRelayOutage(r, ids, records, wifi, t)
+        assertTrue(trial())
+        assertFalse(trial(records = stalled + (key to IptvRouteHealth(lastFailureAt = now))))
+        assertFalse(trial(records = stalled - stalled.keys.first()))
+        assertFalse(trial(t = now + 600_000L))
+        assertFalse(trial(route(hd.url, ChannelQuality.UHD_4K, 0)))
+        assertFalse(store.tryDirectDuringRelayOutage(hd, ids, stalled, IptvNetworkScope.UNKNOWN, now))
+        assertFalse(store.tryDirectDuringRelayOutage(hd, ids.drop(1), stalled, wifi, now))
+    }
+
+    @Test
+    fun directRescueRequiresTwoRegionalStallsAndAHealthyStartHere() {
+        val store = IptvRouteHealthStore
+        val wifi = IptvNetworkScope.WIFI
+        val ids = listOf("hk_relay", "jp_relay", "direct")
+        val routes = listOf(route("main", ChannelQuality.FULL_HD, 0), route("backup", ChannelQuality.FULL_HD, 1))
+        val failed = IptvRouteHealth(lastFailureAt = now - 2_000, lastBufferIssueAt = now - 2_000)
+        val direct = IptvRouteHealth(successCount = 1, lastSuccessAt = now - 7_000, averageStartupMs = 2_000)
+        val records = routes.flatMap { route ->
+            ids.take(2).map { id -> store.scopedCandidateKey(route.url, id, wifi) to failed }
+        }.toMap()
+        val key = store.scopedCandidateKey("backup", "direct", wifi)
+        val healthy = records + (key to direct)
+        fun choose(history: Map<String, IptvRouteHealth>, t: Long = now) =
+            store.prefersStableDirect(routes.last(), ids, history, wifi, true, t)
+        assertTrue(choose(healthy))
+        assertFalse(choose(records))
+        assertFalse(choose(healthy - store.scopedCandidateKey("backup", "jp_relay", wifi)))
+        assertFalse(choose(healthy, now + BUFFER_ISSUE_PROFILE_EXPIRY_MS))
+        assertFalse(choose(healthy + (key to direct.copy(lastFailureAt = now))))
+        assertFalse(choose(healthy + (key to direct.copy(lastBufferIssueAt = now))))
+        assertFalse(choose(healthy + (key to direct.copy(averageStartupMs = 8_000))))
+        assertFalse(store.prefersStableDirect(routes.last(), ids, healthy, IptvNetworkScope.VPN, true, now))
+        assertFalse(store.prefersStableDirect(routes.last(), ids.take(2), healthy, wifi, true, now))
+        val order = listOf(0, 1)
+        assertEquals(listOf(1, 0), store.recoveredLiveOrder(routes, order, true, ids, healthy, wifi, now))
+        assertEquals(order, store.recoveredLiveOrder(routes, order, false, ids, healthy, wifi, now))
+    }
+
+    @Test
+    fun repeatedRelayStallsSurviveAQuickRestartAndLaterStartupTimeout() {
+        val store = IptvRouteHealthStore
+        val wifi = IptvNetworkScope.WIFI
+        val ids = listOf("direct", "hk_relay", "jp_relay")
+        val routes = listOf(route("star", ChannelQuality.UHD_4K, 0), route("hd", ChannelQuality.FULL_HD, 1))
+        val failed = successfulHealth(5, 780L).copy(
+            failureCount = 2, lastFailureAt = now - 20_000L, lastBufferIssueAt = now - 20_000L,
+        )
+        val timeout = failed.copy(lastFailureAt = now, lastFailedBufferAt = store.failedBufferAt(failed))
+        val original = listOf(0, 1)
+        // Check after the ten-minute fast-backup window. Within that window
+        // a quick HD start alone is sufficient during repeated paired stalls.
+        val later = now + 660_000L
+        fun order(
+            second: IptvRouteHealth, stableAt: Long = now - 240_000L,
+            automatic: Boolean = true, time: Long = later,
+        ) =
+            store.recoveredLiveOrder(routes, original, automatic, ids, mapOf(
+                store.scopedCandidateKey("star", "hk_relay", wifi) to failed,
+                store.scopedCandidateKey("star", "jp_relay", wifi) to second,
+                store.scopedCandidateKey("hd", "direct", wifi) to successfulHealth(4, 950L).copy(lastStableAt = stableAt),
+            ), wifi, time)
+        assertEquals(listOf(1, 0), order(timeout, stableAt = 0L, time = now))
+        assertEquals(listOf(1, 0), order(timeout))
+        assertEquals(original, order(timeout, automatic = false))
+        assertEquals(original, order(timeout, stableAt = 0L))
+        assertEquals(original, order(timeout, stableAt = later - BUFFER_ISSUE_PROFILE_EXPIRY_MS - 1L))
+        assertEquals(original, order(timeout.copy(lastFailedBufferAt = 0L)))
+        assertEquals(original, order(timeout.copy(stableWatchSinceBufferIssueMs = 60_000L)))
+    }
+
+    @Test
+    fun shortVisitsCannotAddUpToContinuousStallRecovery() {
+        val store = IptvRouteHealthStore
+        val issue = IptvRouteHealth(lastBufferIssueAt = now - 100_000L, stableWatchSinceBufferIssueMs = 40_000L)
+        assertEquals(40_000L, store.recoveryWatchMs(issue, 20_000L, 20_000L))
+        assertEquals(100_000L, store.recoveryWatchMs(issue, 60_000L, 60_000L))
+    }
+
+    @Test
+    fun `fast proven relay breaks a close tie without crossing a direct or stability boundary`() {
+        val store = IptvRouteHealthStore
+        val wifi = IptvNetworkScope.WIFI
+        val ids = listOf("jp_relay", "hk_relay")
+        val fast = successfulHealth(6, 900L).copy(lastStableAt = now - 2_000L)
+        val slow = fast.copy(averageStartupMs = 3_200L, stableWatchMs = 1_000_000L)
+        fun rank(other: IptvRouteHealth, order: List<String> = ids) = store.rankedTransportIds(
+            "live", order, mapOf(
+                store.scopedCandidateKey("live", ids[0], wifi) to slow,
+                store.scopedCandidateKey("live", ids[1], wifi) to other,
+                store.scopedCandidateKey("live", "direct", wifi) to slow.copy(stableWatchMs = 600_000L),
+            ), ChannelQuality.FULL_HD, true, wifi, now,
+        )
+        assertEquals(ids.reversed(), rank(fast))
+        assertEquals(ids, rank(fast.copy(lastStableAt = 0L)))
+        assertEquals(ids, rank(fast.copy(averageStartupMs = 2_700L)))
+        assertEquals(ids, rank(fast.copy(lastBufferIssueAt = now)))
+        assertEquals(ids, rank(fast.copy(lastFailureAt = now, consecutiveFailures = 1)))
+        val directBetween = listOf(ids[0], "direct", ids[1])
+        assertEquals(directBetween, rank(fast, directBetween))
+    }
+
+    @Test
+    fun `only repeated paired stalls can extend a confirmed backup or briefly use a recent fast source`() {
+        val store = IptvRouteHealthStore
+        val wifi = IptvNetworkScope.WIFI
+        val routes = listOf(route("star", ChannelQuality.UHD_4K, 0), route("hd", ChannelQuality.FULL_HD, 1))
+        val ids = listOf("direct", "hk_relay", "jp_relay")
+        val bad = IptvRouteHealth(failureCount = 2, lastFailureAt = now - 80_000L, lastBufferIssueAt = now - 80_000L)
+        val good = successfulHealth(3, 1_100L).copy(lastStableAt = now)
+        val original = listOf(0, 1)
+        val fallback = listOf(1, 0)
+        fun order(
+            backup: IptvRouteHealth = good, second: IptvRouteHealth = bad,
+            time: Long = now, network: IptvNetworkScope = wifi, manual: Boolean = false,
+        ) = store.recoveredLiveOrder(routes, original, !manual, ids, mapOf(
+            store.scopedCandidateKey("star", "hk_relay", wifi) to bad,
+            store.scopedCandidateKey("star", "jp_relay", wifi) to second,
+            store.scopedCandidateKey("hd", "direct", wifi) to backup,
+        ), network, time)
+        val later = now + 3_600_000L
+        assertEquals(fallback, order(time = later))
+        assertEquals(original, order(time = now + 7_200_000L))
+        assertEquals(original, order(second = bad.copy(failureCount = 1), time = later))
+        assertEquals(original, order(second = bad.copy(stableWatchSinceBufferIssueMs = 60_000L)))
+        assertEquals(original, order(second = bad.copy(lastFailureAt = now - 900_000L, lastBufferIssueAt = now - 900_000L)))
+        assertEquals(original, order(network = IptvNetworkScope.ETHERNET))
+        assertEquals(original, order(manual = true))
+        val short = good.copy(lastStableAt = 0L)
+        assertEquals(fallback, order(short))
+        assertEquals(original, order(short, time = later))
+        assertEquals(original, order(short.copy(lastBufferIssueAt = now)))
+        assertEquals(original, order(short.copy(lastFailureAt = now)))
+        assertEquals(original, order(short.copy(averageStartupMs = 6_000L)))
+    }
+
+    @Test
     fun `resume a proven recovery temporarily without moving a manual selection`() {
         val store = IptvRouteHealthStore
         val wifi = IptvNetworkScope.WIFI

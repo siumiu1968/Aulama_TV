@@ -49,6 +49,7 @@ import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbe
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteSessionPolicy
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeResult
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
+import top.yogiczy.mytv.tv.ui.utils.IptvRouteHealth
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteHealthStore
 import top.yogiczy.mytv.tv.ui.utils.IptvRoutePriorityStore
 import top.yogiczy.mytv.tv.ui.utils.keepManualFourKFallbacksTogether
@@ -65,6 +66,7 @@ import top.yogiczy.mytv.tv.account.RelayStandby
 import top.yogiczy.mytv.tv.account.AulamaPlaybackCandidate
 import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
 import top.yogiczy.mytv.tv.account.AulamaPlaybackPolicy
+import top.yogiczy.mytv.tv.account.AulamaAccountManager
 import top.yogiczy.mytv.tv.account.AulamaPlaybackTransport
 import java.net.URI
 import java.text.SimpleDateFormat
@@ -210,6 +212,8 @@ class MainContentState(
     private var routeProbeCompletedAt = 0L
     private val routeSelection = IptvRouteSessionPolicy()
     private var transportResolutionJob: Job? = null
+    private var neighbourJob: Job? = null
+    private val neighbourPlans = mutableMapOf<ChannelRoute, AulamaAccountManager.PreparedPlan>()
     private var routeRevisitJob: Job? = null
     private var softRouteRescanJob: Job? = null
     private var transportAttempts by mutableStateOf(emptyList<AulamaPlaybackCandidate>())
@@ -357,6 +361,7 @@ class MainContentState(
                     legacyKey = legacyHealthKey,
                 )
                 startStableWatchLearning(healthKey, legacyHealthKey)
+                prepareNeighbourPlans()
             }
             if (currentPlaybackTransport() == AulamaPlaybackTransport.DIRECT) {
                 settingsViewModel.iptvPlayableHostList += getUrlHost(route.url)
@@ -1103,10 +1108,10 @@ class MainContentState(
     private fun buildRouteAttemptOrder(
         channel: Channel,
         requestedIndex: Int?,
+        health: Map<String, IptvRouteHealth> = IptvRouteHealthStore.snapshot(),
     ): List<Int> {
         if (channel.routes.isEmpty()) return emptyList()
         val requested = requestedIndex?.let { getUrlIdx(channel.urlList, it) }
-        val health = IptvRouteHealthStore.snapshot()
         val scope = currentIptvNetworkScope(context)
         val transportIds = selectionTransportIds()
         val now = System.currentTimeMillis()
@@ -1172,7 +1177,70 @@ class MainContentState(
         }
     }
 
-    private fun prepareCurrentRoute(retrying: Boolean = false) {
+    // Never open speculative video streams. Warm only the plan for previously
+    // watched relays after playback has settled, outside the channel-change path.
+    private fun prepareNeighbourPlans() {
+        neighbourJob?.cancel()
+        neighbourPlans.clear()
+        if (playbackTransportPreferenceId != "auto" || !relayPlanAllowed() ||
+            _currentPlaybackEpgProgramme != null || settingsViewModel.iptvChannelFavoriteListVisible ||
+            activeNetworkScope !in listOf(IptvNetworkScope.WIFI, IptvNetworkScope.ETHERNET, IptvNetworkScope.VPN)
+        ) return
+        val generation = transportResolutionGeneration
+        val network = activeNetworkScope
+        neighbourJob = coroutineScope.launch {
+            delay(450L)
+            fun settled() = generation == transportResolutionGeneration && relayPlanAllowed() &&
+                videoPlayerState.isPlaybackForeground && videoPlayerState.isPlaying && !videoPlayerState.isBuffering &&
+                currentIptvNetworkScope(context) == network
+            if (!settled() || settingsViewModel.iptvChannelFavoriteListVisible) return@launch
+            val ids = selectionTransportIds()
+            for (channel in listOf(getPrevChannel(), getNextChannel()).distinct()) {
+                if (channel == _currentChannel || !settled()) continue
+                val health = IptvRouteHealthStore.snapshot()
+                val index = buildRouteAttemptOrder(channel, null, health).firstOrNull() ?: continue
+                val route = channel.routes[index]
+                if (ids.none { id -> id.endsWith("_relay") &&
+                    (health[IptvRouteHealthStore.scopedCandidateKey(route.url, id, network)]?.successCount ?: 0) > 0
+                } || IptvRouteHealthStore.prefersStableDirect(route, ids, health, network, supportsHdrOutput)) continue
+                val plan = withTimeoutOrNull(2_000L) {
+                    AulamaAccount.manager.prepareRelayPlan(route.url, route.referrer, route.userAgent)
+                } ?: continue
+                if (!settled()) break
+                neighbourPlans[route] = plan
+                val first = rankTransportAttempts(route, AulamaPlaybackPolicy.candidates(
+                    route.url, true, plan.candidates,
+                )).firstOrNull() ?: continue
+                val record = IptvRouteHealthStore.snapshot()[
+                    IptvRouteHealthStore.scopedCandidateKey(route.url, first.id, network)
+                ]
+                if (first.transport != AulamaPlaybackTransport.RELAY || record == null ||
+                    record.successCount < 2 || record.averageStartupMs < 1_000L
+                ) continue
+                launch warm@{
+                    val opening = try {
+                        withTimeoutOrNull(3_000L) {
+                            AulamaAccount.manager.prepareOpening(plan, first.id, Configs.videoPlayerUserAgent)
+                        }
+                    } catch (_: IllegalArgumentException) {
+                        null // Invalid optional header or URL. Playback will use the normal path.
+                    } ?: return@warm
+                    if (settled()) plan.opening = opening
+                    delay(2_000L)
+                    plan.opening = null
+                }
+            }
+            delay(20_000L)
+            neighbourPlans.clear()
+        }
+    }
+
+    private fun prepareCurrentRoute(
+        retrying: Boolean = false,
+        selectionHealth: Map<String, IptvRouteHealth>? = null,
+    ) {
+        neighbourJob?.cancel()
+        neighbourJob = null
         val baseRoute = currentRouteOrNull() ?: return
         routeProbeJob?.cancel()
         routeProbeJob = null
@@ -1226,14 +1294,17 @@ class MainContentState(
             return
         }
 
-        // Only a proven direct winner may start before an automatic relay plan.
-        // A late plan can supply fallbacks but never restart or replace that stream.
+        // Only bypass a relay plan for a proven direct winner or a paired
+        // outage. A late plan adds backups without replacing the live player.
         val startDirect = _currentPlaybackEpgProgramme == null &&
-            _playbackTransportPreferenceId == "auto" &&
-            IptvRouteHealthStore.prefersStableDirect(
-                baseRoute, selectionTransportIds(), IptvRouteHealthStore.snapshot(),
-                currentIptvNetworkScope(context), supportsHdrOutput,
-            )
+            _playbackTransportPreferenceId == "auto" && run {
+                val health = selectionHealth ?: IptvRouteHealthStore.snapshot()
+                val network = currentIptvNetworkScope(context)
+                val ids = selectionTransportIds()
+                IptvRouteHealthStore.prefersStableDirect(baseRoute, ids, health, network, supportsHdrOutput) ||
+                    (!isManualRoute && routeAttemptPass == 0 && _currentChannelUrlIdx !in firstPassDirectModes &&
+                        IptvRouteHealthStore.tryDirectDuringRelayOutage(baseRoute, ids, health, network))
+            }
         transportAttemptCursor = 0
         if (startDirect) {
             transportAttempts = AulamaPlaybackPolicy.candidates(directRoute.url, false, emptyList())
@@ -1253,6 +1324,10 @@ class MainContentState(
             AulamaAccount.manager.isSuperAdmin()
 
     fun onRelayOwnerChanged(owner: String?) {
+        if (owner == null || owner != transportOwner) {
+            neighbourJob?.cancel()
+            neighbourPlans.clear()
+        }
         if (transportOwner != null && transportOwner != owner) {
             transportResolutionGeneration++
             transportResolutionJob?.cancel()
@@ -1291,12 +1366,28 @@ class MainContentState(
     ) {
         val owner = AulamaAccount.manager.accountOwnerId()
         transportOwner = owner
+        val prepared = if (!retrying && !startDirect && playbackTransportPreferenceId == "auto" &&
+            _currentPlaybackEpgProgramme == null && activeNetworkScope == currentIptvNetworkScope(context)
+        ) neighbourPlans[directRoute] else null
+        neighbourPlans.clear()
         transportResolutionJob = coroutineScope.launch {
+            val knownRelay = !startDirect && playbackTransportPreferenceId == "auto" &&
+                _currentPlaybackEpgProgramme == null && run {
+                    val network = currentIptvNetworkScope(context)
+                    val health = IptvRouteHealthStore.snapshot()
+                    selectionTransportIds().any { id ->
+                        id.endsWith("_relay") &&
+                            (health[IptvRouteHealthStore.scopedCandidateKey(baseRoute.url, id, network)]?.successCount ?: 0) > 0
+                    }
+                }
             val resolved = withTimeoutOrNull(RELAY_RESOLUTION_TIMEOUT_MS) {
                 AulamaAccount.manager.playbackCandidates(
                     url = directRoute.url,
                     referrer = directRoute.referrer,
                     userAgent = directRoute.userAgent,
+                    prepared = prepared,
+                    knownRelay = knownRelay,
+                    trace = { log.d("TVTune $it") },
                 )
             } ?: AulamaPlaybackPolicy.candidates(directRoute.url, false, emptyList())
             if (generation != transportResolutionGeneration || currentRouteOrNull()?.url != baseRoute.url) {
@@ -1317,7 +1408,7 @@ class MainContentState(
                 if (!playNextRoute(forceSwitch = true)) showPlaybackExhausted("relay-unavailable")
                 return@launch
             }
-            prepareTransportAttempt(baseRoute, directRoute, retrying)
+            prepareTransportAttempt(baseRoute, directRoute, retrying, prepared?.opening)
         }
     }
 
@@ -1345,6 +1436,7 @@ class MainContentState(
         baseRoute: ChannelRoute,
         directRoute: ChannelRoute,
         retrying: Boolean,
+        opening: okhttp3.Interceptor? = null,
     ) {
         if (currentPlaybackTransport() == AulamaPlaybackTransport.RELAY && !relayPlanAllowed()) {
             transportAttempts = AulamaPlaybackPolicy.candidates(directRoute.url, false, emptyList())
@@ -1386,6 +1478,7 @@ class MainContentState(
                 )
             },
             learnedHealth = learnedHealth,
+            opening = opening.takeIf { route.relayHls },
             boundRelayRetry = retrying && routeAttemptPass == 0 &&
                 playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
                 attempt.transport == AulamaPlaybackTransport.RELAY && !isManualRoute &&
@@ -1569,11 +1662,12 @@ class MainContentState(
         settingsViewModel.iptvLastChannelIdx =
             channelGroupListProvider().channelIdx(_currentChannel)
         _currentPlaybackEpgProgramme = playbackEpgProgramme
-        routeAttemptOrder = buildRouteAttemptOrder(channel, urlIdx)
+        val health = IptvRouteHealthStore.snapshot()
+        routeAttemptOrder = buildRouteAttemptOrder(channel, urlIdx, health)
         routeAttemptCursor = 0
         _currentChannelUrlIdx = routeAttemptOrder.firstOrNull() ?: return
         notifyHdrRouteDecision(channel, urlIdx)
-        prepareCurrentRoute(retrying = retrying)
+        prepareCurrentRoute(retrying = retrying, selectionHealth = health)
         startRoutePreflight()
     }
 

@@ -31,6 +31,8 @@ import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.util.EventLogger
@@ -130,6 +132,7 @@ class Media3VideoPlayer(
     private val context: Context,
     private val coroutineScope: CoroutineScope,
     private val stabilityProfile: IptvStabilityProfile = IptvStabilityProfile.FAST_START,
+    private val relayHls: Boolean = false,
     private val hasReadyStallBackup: () -> Boolean = { false },
 ) : VideoPlayer(coroutineScope) {
     private val log = Logger.create(javaClass.simpleName)
@@ -200,7 +203,10 @@ class Media3VideoPlayer(
     }
 
     private val mediaHttpClient by lazy { playbackClient(OkHttp.client.newBuilder()) }
-    private val relayHttpClient by lazy { playbackClient(StrictAulamaHttpClient.relayBuilder()) }
+    internal var opening: okhttp3.Interceptor? = null
+    private val relayHttpClient by lazy {
+        playbackClient(StrictAulamaHttpClient.relayBuilder().apply { opening?.let { addInterceptor(it) } })
+    }
 
     private fun playbackClient(builder: OkHttpClient.Builder): OkHttpClient =
         builder.cookieJar(mediaCookieJar)
@@ -221,7 +227,7 @@ class Media3VideoPlayer(
                 else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
             )
 
-        val bufferTuning = media3BufferTuning(stabilityProfile)
+        val bufferTuning = media3BufferTuning(stabilityProfile, relayHls)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 bufferTuning.minBufferMs,
@@ -551,7 +557,27 @@ class Media3VideoPlayer(
         startPlaybackHealthMonitor()
     }
 
+    internal var receivedRelayPlaylist = false
+        private set
+
     private val metadataListener = object : AnalyticsListener {
+        private var firstSegment = true
+
+        override fun onLoadCompleted(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+        ) {
+            if (!relayHls || (receivedRelayPlaylist && !firstSegment)) return
+            if (mediaLoadData.dataType == C.DATA_TYPE_MANIFEST && !receivedRelayPlaylist) {
+                receivedRelayPlaylist = true
+                log.d("TVTune playlistMs=${loadEventInfo.loadDurationMs}")
+            } else if (mediaLoadData.dataType == C.DATA_TYPE_MEDIA && firstSegment) {
+                firstSegment = false
+                log.d("TVTune segmentMs=${loadEventInfo.loadDurationMs}")
+            }
+        }
+
         override fun onVideoInputFormatChanged(
             eventTime: AnalyticsListener.EventTime,
             format: Format,

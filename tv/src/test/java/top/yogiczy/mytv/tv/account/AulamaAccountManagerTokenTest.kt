@@ -1,6 +1,8 @@
 package top.yogiczy.mytv.tv.account
 
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,7 +33,76 @@ class AulamaAccountManagerTokenTest {
         assertEquals("refresh-2", (store.load() as RefreshTokenLoadResult.Available).token)
     }
 
+    @Test
+    fun `neighbour planning never refreshes or authorizes and reuse requires a fresh exact match`() = runBlocking {
+        var now = 0L
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { now }
+        val url = "https://source.example/live"
+        assertEquals(null, manager.prepareRelayPlan(url, null, null))
+        assertEquals(0, gateway.refreshCount)
+        manager.withAccessToken { it }
+        AulamaPlaybackAuthorization.clear()
+        val plan = checkNotNull(manager.prepareRelayPlan(url, null, null))
+        val relay = plan.candidates.single().url
+        assertTrue(AulamaPlaybackAuthorization.headersFor(relay).isEmpty())
+        assertEquals("jp_relay", manager.playbackCandidates(url, null, null, plan).first().id)
+        assertEquals(1, gateway.planCount)
+        assertTrue(AulamaPlaybackAuthorization.headersFor(relay).isNotEmpty())
+        manager.playbackCandidates(url, null, "other", plan)
+        manager.playbackCandidates(url + "2", null, null, plan)
+        manager.playbackCandidates(url, "different", null, plan)
+        assertEquals(4, gateway.planCount)
+        now = 20_001L
+        manager.playbackCandidates(url, null, null, plan)
+        assertEquals(5, gateway.planCount)
+        manager.logout()
+        assertEquals("direct", manager.playbackCandidates(url, null, null, plan).single().id)
+        assertTrue(AulamaPlaybackAuthorization.headersFor(relay).isEmpty())
+        assertEquals(5, gateway.planCount)
+    }
+
+    @Test
+    fun `only a slow plan GET gets a backup and first responder cancels the other`() = runBlocking {
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+        val token = checkNotNull(manager.withAccessToken { it })
+        val session = manager.state.value as AulamaAccountState.SignedIn
+        var calls = 0
+        var cancelled = 0
+        val result = manager.resolveSlowPlan(session, 40L) {
+            if (++calls == 1) {
+                try { awaitCancellation() } finally { cancelled++ }
+            }
+            gateway.resolveRelayPlan(token, "https://source.example/live", null, null)
+        }
+        assertEquals("jp_relay", result.single().id)
+        assertEquals(2, calls)
+        assertEquals(1, cancelled)
+        assertEquals(1, gateway.refreshCount)
+        assertTrue(manager.resolveSlowPlan(session, 80L) { calls++; emptyList() }.isEmpty())
+        assertEquals(3, calls)
+        val timeout = withTimeoutOrNull(200L) {
+            manager.resolveSlowPlan(session, 20L) {
+                calls++
+                try { awaitCancellation() } finally { cancelled++ }
+            }
+        }
+        assertEquals(null, timeout)
+        assertEquals(5, calls)
+        assertEquals(3, cancelled)
+        assertTrue(manager.resolveSlowPlan(session, 20L) {
+            calls++
+            manager.logout()
+            awaitCancellation()
+        }.isEmpty())
+        assertEquals(6, calls)
+    }
+
     private class FakeGateway : AulamaAccountGateway {
+        var planCount = 0
         var refreshCount = 0
 
         override suspend fun startDevicePairing(
@@ -73,6 +144,12 @@ class AulamaAccountManagerTokenTest {
             url: String,
             referrer: String?,
             userAgent: String?,
-        ): List<AulamaPlanCandidate> = error("Not used")
+        ): List<AulamaPlanCandidate> {
+            planCount++
+            return listOf(AulamaPlanCandidate(
+                "jp_relay", "JP", "https://aulama.org/hermes-api/iptv/hls?relay=jp",
+                AulamaCandidateAuthorization.BEARER, AulamaPlaybackTransport.RELAY,
+            ))
+        }
     }
 }

@@ -58,13 +58,19 @@ internal object RelayStandby {
         wait: suspend (Long) -> Unit = { delay(it) },
         read: suspend () -> Window?,
     ): Boolean {
-        wait(if (startup) 3_000 else 1_500)
+        wait(if (startup) 1_100 else 1_500)
         if (!stillNeeded()) return false
         val first = read() ?: return false
-        wait(if (startup) 4_000 else 3_500)
+        // Short HLS windows can prove progress well before the old 7 s gate.
+        // Keep a later sample for longer segments, never trust one HTTP 200.
+        wait(if (startup) 1_800 else 3_500)
         if (!stillNeeded()) return false
         val newer = read() ?: return false
-        return newer.advancedFrom(first) && stillNeeded()
+        if (newer.advancedFrom(first)) return stillNeeded()
+        if (!startup || newer != first) return false
+        wait(3_500)
+        if (!stillNeeded()) return false
+        return read()?.advancedFrom(first) == true && stillNeeded()
     }
 
     // At most two playlist checks. A fast negative answer must not cancel
@@ -108,13 +114,36 @@ internal object RelayStandby {
                     auth.forEach { (key, value) -> header(key, value) }
                     header("Cache-Control", "no-cache")
                 }.build()
-                fetch(request)
+                fetch(request) { response -> window(response.body!!.source().readUtf8()) }
             }
         } ?: false
     }
 
-    // Never follow a media URL, launch another decoder or retain response data.
-    private suspend fun fetch(request: Request): Window? = suspendCancellableCoroutine { cont ->
+    // Only a first-party, authenticated HLS manifest is eligible. The strict
+    // client never follows redirects, and never opens child or segment URLs.
+    internal fun isPlaylistPath(path: String) =
+        path == "/hermes-auth/iptv/hls" || path == "/hermes-api/iptv/hls"
+
+    suspend fun opening(
+        candidate: AulamaPlanCandidate, token: String, userAgent: String, nowMs: () -> Long,
+    ): RelayOpening? {
+        if (candidate.transport != AulamaPlaybackTransport.RELAY ||
+            candidate.authorization != AulamaCandidateAuthorization.BEARER ||
+            !AulamaSyncProtocol.isTrustedBearerTarget(candidate.url)
+        ) return null
+        val request = Request.Builder().url(candidate.url)
+            .header("Authorization", "Bearer $token").header("User-Agent", userAgent).build()
+        if (!isPlaylistPath(request.url.encodedPath)) return null
+        return fetch(request) { response ->
+            if (response.code != 200 || response.header("Set-Cookie") != null) return@fetch null
+            val body = response.peekBody(MAX_BYTES)
+            val parsed = window(response.body!!.source().readUtf8()) ?: return@fetch null
+            if (parsed.segments < 3) return@fetch null
+            RelayOpening(response.newBuilder().body(body).build(), nowMs)
+        }
+    }
+
+    private suspend fun <T> fetch(request: Request, read: (Response) -> T?): T? = suspendCancellableCoroutine { cont ->
         val call = client.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -126,7 +155,7 @@ internal object RelayStandby {
                         val body = it.body ?: return@use null
                         if (!it.isSuccessful || body.contentLength() > MAX_BYTES ||
                             body.source().request(MAX_BYTES + 1)
-                        ) null else window(body.source().readUtf8())
+                        ) null else read(it)
                     }
                 } catch (_: IOException) {
                     null

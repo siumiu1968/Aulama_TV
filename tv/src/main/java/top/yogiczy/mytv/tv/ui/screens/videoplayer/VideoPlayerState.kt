@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer
 
 import android.os.Build
+import android.os.SystemClock
 import android.view.SurfaceView
 import android.view.TextureView
 import androidx.compose.runtime.Composable
@@ -212,7 +213,6 @@ internal fun liveCaptionOffsetAction(
 
 @Stable
 class VideoPlayerState(
-    private var instance: VideoPlayer,
     private val context: android.content.Context,
     private val coroutineScope: CoroutineScope,
     private var defaultDisplayModeProvider: () -> VideoPlayerDisplayMode = { VideoPlayerDisplayMode.ORIGINAL },
@@ -222,12 +222,12 @@ class VideoPlayerState(
     private var pendingPrepareSession: Long? = null
     private var currentSurface: SurfaceView? = null
     private var currentTexture: TextureView? = null
-    private var activePlayerType = when (instance) {
-        is Media3VideoPlayer -> Configs.VideoPlayerType.MEDIA3
-        else -> Configs.VideoPlayerType.IJK
-    }
+    // The initial route determines both decoder and buffering profile. No engine
+    // is needed for the opening animation or the empty video surface.
+    private var instance: VideoPlayer? = null
+    private var activePlayerType = Configs.videoPlayerType
     private var activeIJKSoftwareDecode = false
-    private var activeLeTvVendorPlayer = instance is LeTvVideoPlayer
+    private var activeLeTvVendorPlayer = false
     private var activeStabilityProfile = IptvStabilityProfile.FAST_START
     private var liveOffsetTargetMs: Long? = null
     private var preparedMedia3LiveOffsetItem: LiveCaptionMediaItemKey? = null
@@ -316,6 +316,7 @@ class VideoPlayerState(
         learnedHealth: IptvRouteHealth? = null,
         firstFrameTimeoutMs: Long = IptvPlaybackHealthPolicy.firstFrameTimeoutMs,
         boundRelayRetry: Boolean = false,
+        opening: okhttp3.Interceptor? = null,
     ) {
         if (!initialized) initialize()
         // Reject a callback posted by the previous attempt before terminal state is cleared.
@@ -354,24 +355,24 @@ class VideoPlayerState(
         isBuffering = true
         continuousHealthStartMs = 0L
         attemptedPlaybackModes += mode
-        prepareWithMode(route, mode)
+        prepareWithMode(route, mode, opening)
     }
 
     fun play() {
-        if (appInForeground && !hasTerminalRetry) instance.play()
+        if (appInForeground && !hasTerminalRetry) instance?.play()
     }
 
     fun pause() {
         standbyJob?.cancel()
-        instance.pause()
+        instance?.pause()
     }
 
     fun setAppForeground(foreground: Boolean) {
         if (!foreground) standbyJob?.cancel()
         appInForeground = foreground
-        instance.setPlaybackAllowed(foreground)
+        instance?.setPlaybackAllowed(foreground)
         if (foreground && currentRoute != null && !hasTerminalRetry) {
-            instance.play()
+            instance?.play()
             if (isBuffering && hasRenderedFirstFrame) scheduleLongRebufferEvaluation()
         } else {
             bufferingHealthJob?.cancel()
@@ -380,7 +381,7 @@ class VideoPlayerState(
     }
 
     fun seekTo(position: Long) {
-        instance.seekTo(position)
+        instance?.seekTo(position)
     }
 
     /**
@@ -402,7 +403,7 @@ class VideoPlayerState(
             )
         ) {
             LiveCaptionOffsetAction.VERIFY_CURRENT_MEDIA_ITEM ->
-                instance.setLiveOffsetTargetMs(targetMs)
+                instance?.setLiveOffsetTargetMs(targetMs) ?: false
             LiveCaptionOffsetAction.ALREADY_CLEAR -> true
             LiveCaptionOffsetAction.REJECT -> false
             LiveCaptionOffsetAction.REPREPARE_MEDIA3 -> {
@@ -439,7 +440,7 @@ class VideoPlayerState(
         if (clearTerminalRetry) clearTerminalRetry()
         pendingPrepareRoute = null
         pendingPrepareSession = null
-        instance.stop()
+        instance?.stop()
     }
 
     fun showRetryNotice(message: String) {
@@ -476,7 +477,7 @@ class VideoPlayerState(
             scheduleLongRebufferEvaluation()
         }
         scheduleBufferRatioEvaluation()
-        instance.restartPlaybackHealthMonitoring()
+        instance?.restartPlaybackHealthMonitoring()
     }
 
     fun showTerminalError(message: String, onRetry: () -> Unit) {
@@ -526,7 +527,7 @@ class VideoPlayerState(
         if (!acceptsVideoOutputGeneration(outputGeneration, videoOutputGeneration)) return
         currentSurface = surfaceView
         currentTexture = null
-        instance.setVideoSurfaceView(surfaceView)
+        instance?.setVideoSurfaceView(surfaceView)
         preparePendingRoute()
     }
 
@@ -537,7 +538,7 @@ class VideoPlayerState(
         if (requiresSurfaceView || !acceptsVideoOutputGeneration(outputGeneration, videoOutputGeneration)) return
         currentTexture = textureView
         currentSurface = null
-        instance.setVideoTextureView(textureView)
+        instance?.setVideoTextureView(textureView)
         preparePendingRoute()
     }
 
@@ -613,6 +614,7 @@ class VideoPlayerState(
     private fun CoroutineScope.watchStandby(generation: Int, startup: Boolean) {
         standbyJob?.cancel()
         standbyJob = launch {
+            val startedAt = SystemClock.elapsedRealtime()
             val ready = try {
                 confirmRelayStandby(startup)
             } catch (cancelled: CancellationException) {
@@ -621,7 +623,14 @@ class VideoPlayerState(
                 // A faulty standby must never cancel the active player's watchdog.
                 false
             }
-            if (!ready) return@launch
+            if (!ready || generation != playbackGeneration) return@launch
+            // Only shorten the deadline for a relay with no playlist. Leave an
+            // in-flight segment or slow decoder its original startup grace.
+            if (startup && (currentRoute?.relayHls != true ||
+                    (instance as? Media3VideoPlayer)?.receivedRelayPlaylist != false)
+            ) {
+                delay((7_000L - (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(0L))
+            }
             if (generation != playbackGeneration || !appInForeground || hasTerminalRetry ||
                 degradedReported || !isBuffering || isPlaying || hasRenderedFirstFrame == startup ||
                 !hasReadyStallBackup()
@@ -786,16 +795,17 @@ class VideoPlayerState(
             forceSoftwareDecode = true,
             stabilityProfile = stabilityProfile,
         )
-        IptvPlaybackMode.MEDIA3 -> Media3VideoPlayer(context, coroutineScope, stabilityProfile) {
+        IptvPlaybackMode.MEDIA3 -> Media3VideoPlayer(context, coroutineScope, stabilityProfile, currentRoute?.relayHls == true) {
             appInForeground && !degradedReported && hasReadyStallBackup()
         }
     }
 
-    private fun prepareWithMode(route: ChannelRoute, mode: IptvPlaybackMode) {
+    private fun prepareWithMode(route: ChannelRoute, mode: IptvPlaybackMode, opening: okhttp3.Interceptor? = null) {
         metadata = VideoPlayer.Metadata()
         requiresSurfaceView = route.quality == ChannelQuality.UHD_4K ||
             mode == IptvPlaybackMode.MEDIA3
         replacePlayerForSession(mode)
+        (instance as? Media3VideoPlayer)?.opening = opening
         preparedMedia3LiveOffsetItem = if (mode == IptvPlaybackMode.MEDIA3) {
             LiveCaptionMediaItemKey(route.url, liveOffsetTargetMs)
         } else {
@@ -804,7 +814,7 @@ class VideoPlayerState(
         // VideoPlayerState owns route-aware engine fallback. Keep the lower-level
         // player watchdog as a delayed safety net so both timers cannot fire in
         // the same frame and race terminal state against a new engine.
-        instance.setFirstFrameTimeoutMs(engineFirstFrameTimeoutMs(currentFirstFrameTimeoutMs))
+        checkNotNull(instance).setFirstFrameTimeoutMs(engineFirstFrameTimeoutMs(currentFirstFrameTimeoutMs))
         pendingPrepareRoute = route
         pendingPrepareSession = activePlayerSession
     }
@@ -821,7 +831,7 @@ class VideoPlayerState(
         }
         pendingPrepareRoute = null
         pendingPrepareSession = null
-        instance.prepare(route)
+        checkNotNull(instance).prepare(route)
     }
 
     private fun replacePlayerForSession(mode: IptvPlaybackMode) {
@@ -834,21 +844,22 @@ class VideoPlayerState(
         val useLeTvVendorPlayer = shouldUseLeTvVendorPlayer(mode)
         // Invalidate callbacks before teardown: native players can post a final event here.
         activePlayerSession += 1
-        instance.release()
+        instance?.release()
         currentSurface = null
         currentTexture = null
         videoOutputGeneration += 1
-        instance = createPlayer(mode, activeStabilityProfile)
+        val nextPlayer = createPlayer(mode, activeStabilityProfile)
+        instance = nextPlayer
         activePlayerType = type
         activeIJKSoftwareDecode = softwareDecode
         activeLeTvVendorPlayer = useLeTvVendorPlayer
-        instance.setPlaybackAllowed(appInForeground)
-        instance.setLiveOffsetTargetMs(liveOffsetTargetMs)
+        nextPlayer.setPlaybackAllowed(appInForeground)
+        nextPlayer.setLiveOffsetTargetMs(liveOffsetTargetMs)
         if (initialized) configureInstance()
     }
 
     private fun configureInstance() {
-        val source = instance
+        val source = instance ?: return
         val sourceSession = activePlayerSession
         fun acceptsSourceCallback(): Boolean = source === instance &&
             acceptsPlayerSessionCallback(sourceSession, activePlayerSession, hasTerminalRetry)
@@ -1032,7 +1043,8 @@ class VideoPlayerState(
         pendingPrepareRoute = null
         pendingPrepareSession = null
         clearTerminalRetry()
-        instance.release()
+        instance?.release()
+        instance = null
     }
 }
 
@@ -1044,12 +1056,7 @@ fun rememberVideoPlayerState(
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val state = remember {
-        val player = when (Configs.videoPlayerType) {
-            Configs.VideoPlayerType.IJK -> IJKVideoPlayer(context, coroutineScope)
-            Configs.VideoPlayerType.MEDIA3 -> Media3VideoPlayer(context, coroutineScope)
-        }
         VideoPlayerState(
-            player,
             context,
             coroutineScope,
             defaultDisplayModeProvider,
