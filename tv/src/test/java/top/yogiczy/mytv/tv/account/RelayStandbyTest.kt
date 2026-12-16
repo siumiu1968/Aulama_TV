@@ -12,6 +12,32 @@ class RelayStandbyTest {
     private fun playlist(start: Long, count: Int) = "#EXTM3U\r\n#EXT-X-MEDIA-SEQUENCE:$start\r\n" +
         (1..count).joinToString("") { "#EXTINF:2.0,\r\nsegment-$it.ts\r\n" }
 
+    @Test fun recoveryOpeningRequiresFreshProgressAndTheSameSession() = runBlocking {
+        val request = Request.Builder().url("https://example.test/manifest").build()
+        suspend fun check(next: Long, invalidate: Boolean = false, remaining: Long = 2_000L): RelayOpening? {
+            var calls = 0
+            var valid = true
+            val result = RelayStandby.advancingOpening({ valid }, { remaining }, wait = {
+                assertEquals(if (remaining == 7_100L) 6_300L else 2_100L, it)
+                if (invalidate) valid = false
+            }) {
+                val start = if (++calls == 1) 40L else next
+                RelayOpening(Response.Builder().request(request)
+                    .protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(playlist(start, 4).toResponseBody()).build(),
+                    RelayStandby.Window(start, 4)) { 0L }
+            }
+            assertEquals(if (invalidate) 1 else 2, calls)
+            return result
+        }
+        assertNull(check(40))
+        assertNull(check(1))
+        assertNull(check(41, invalidate = true))
+        val ready = checkNotNull(check(41, remaining = 7_100L))
+        ready.take(request)!!.use { assertEquals(playlist(41, 4), it.body!!.string()) }
+        assertNull(ready.take(request))
+    }
+
     @Test fun onlyRelayManifestEndpointsAreEligible() {
         assertTrue(RelayStandby.isPlaylistPath("/hermes-auth/iptv/hls"))
         assertTrue(RelayStandby.isPlaylistPath("/hermes-api/iptv/hls"))

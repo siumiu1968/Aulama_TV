@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicReference
 // on a different session, or after a live segment could have rolled over.
 internal class RelayOpening(
     response: Response,
+    val window: RelayStandby.Window? = null,
     private val nowMs: () -> Long,
 ) : Interceptor {
     private val received = nowMs()

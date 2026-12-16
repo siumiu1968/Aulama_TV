@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistTracker
@@ -355,6 +356,24 @@ class Media3VideoPlayer(
                 null
             }
         }
+    }
+
+    private val drainMonitor = RelayDrainMonitor()
+
+    internal val relayBufferedMs get() = videoPlayer.totalBufferedDuration
+
+    internal fun resetDrain() = drainMonitor.reset()
+
+    internal fun sampleDrain(): RelayDrainMonitor.Action? {
+        if (!relayHls || liveOffsetTargetMs != null || !videoPlayer.isCurrentMediaItemLive ||
+            videoPlayer.isPlayingAd
+        ) return drainMonitor.reset()
+        val list = (videoPlayer.currentManifest as? HlsManifest)?.mediaPlaylist ?: return drainMonitor.reset()
+        if (list.hasEndTag) return drainMonitor.reset()
+        return drainMonitor.sample(
+            android.os.SystemClock.elapsedRealtime(), list.mediaSequence, list.segments.size,
+            list.targetDurationUs / 1_000, videoPlayer.totalBufferedDuration,
+        )
     }
 
     private var liveStart = LiveVideoStart()

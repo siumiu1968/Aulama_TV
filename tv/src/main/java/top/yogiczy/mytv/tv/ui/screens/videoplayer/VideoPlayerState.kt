@@ -30,6 +30,7 @@ import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJKVideoPlayer
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_AUDIO_ONLY_STARTUP
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LeTvVideoPlayer
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.RelayDrainMonitor
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.Media3VideoPlayer
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
 import top.yogiczy.mytv.tv.ui.utils.Configs
@@ -247,6 +248,11 @@ class VideoPlayerState(
     internal var hasReadyStallBackup: () -> Boolean = { false }
     internal var confirmRelayStandby: suspend (Boolean) -> Boolean = { false }
     private var standbyJob: Job? = null
+    internal var onRelayDrain: (RelayDrainMonitor.Action, Long) -> Unit = { _, _ -> }
+
+    private fun clearDrain() {
+        (instance as? Media3VideoPlayer)?.resetDrain()?.let { onRelayDrain(it, 0L) }
+    }
     private var appInForeground by mutableStateOf(false)
     private var terminalRetryAction: (() -> Unit)? = null
     private var continuousHealthStartMs = 0L
@@ -363,12 +369,16 @@ class VideoPlayerState(
     }
 
     fun pause() {
+        clearDrain()
         standbyJob?.cancel()
         instance?.pause()
     }
 
     fun setAppForeground(foreground: Boolean) {
-        if (!foreground) standbyJob?.cancel()
+        if (!foreground) {
+            clearDrain()
+            standbyJob?.cancel()
+        }
         appInForeground = foreground
         instance?.setPlaybackAllowed(foreground)
         if (foreground && currentRoute != null && !hasTerminalRetry) {
@@ -440,6 +450,7 @@ class VideoPlayerState(
         if (clearTerminalRetry) clearTerminalRetry()
         pendingPrepareRoute = null
         pendingPrepareSession = null
+        clearDrain()
         instance?.stop()
     }
 
@@ -844,6 +855,7 @@ class VideoPlayerState(
         val useLeTvVendorPlayer = shouldUseLeTvVendorPlayer(mode)
         // Invalidate callbacks before teardown: native players can post a final event here.
         activePlayerSession += 1
+        clearDrain()
         instance?.release()
         currentSurface = null
         currentTexture = null
@@ -993,7 +1005,11 @@ class VideoPlayerState(
             if (acceptsSourceCallback()) duration = it
         }
         source.onCurrentPositionChanged {
-            if (acceptsSourceCallback()) currentPosition = it
+            if (!acceptsSourceCallback()) return@onCurrentPositionChanged
+            currentPosition = it
+            if (source is Media3VideoPlayer && currentRoute?.relayHls == true && appInForeground &&
+                hasRenderedFirstFrame && isPlaying && !isBuffering && !degradedReported
+            ) source.sampleDrain()?.let { action -> onRelayDrain(action, source.relayBufferedMs) }
         }
         source.onMetadata {
             if (acceptsSourceCallback()) metadata = it
@@ -1033,6 +1049,8 @@ class VideoPlayerState(
         onErrorListeners.clear()
         onInterruptListeners.clear()
         hasReadyStallBackup = { false }
+        clearDrain()
+        onRelayDrain = { _, _ -> }
         confirmRelayStandby = { false }
         standbyJob?.cancel()
         onPlaybackIssueObservedListeners.clear()

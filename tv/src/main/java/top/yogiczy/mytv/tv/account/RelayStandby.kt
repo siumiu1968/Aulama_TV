@@ -139,8 +139,27 @@ internal object RelayStandby {
             val body = response.peekBody(MAX_BYTES)
             val parsed = window(response.body!!.source().readUtf8()) ?: return@fetch null
             if (parsed.segments < 3) return@fetch null
-            RelayOpening(response.newBuilder().body(body).build(), nowMs)
+            RelayOpening(response.newBuilder().body(body).build(), parsed, nowMs)
         }
+    }
+
+    // A static HTTP 200 can warm the server, but cannot be reused as live
+    // media. Only the final advancing sample can be consumed at handoff.
+    internal suspend fun advancingOpening(
+        valid: () -> Boolean,
+        remainingMs: () -> Long,
+        wait: suspend (Long) -> Unit = { delay(it) },
+        read: suspend () -> RelayOpening?,
+    ): RelayOpening? {
+        if (!valid()) return null
+        val first = read()?.window ?: return null
+        if (!valid()) return null
+        // Recheck near depletion. A fast reply sampled immediately after
+        // the first segment rolls would expire before the player needs it.
+        wait(maxOf(2_100L, remainingMs() - 800L))
+        if (!valid()) return null
+        val second = read() ?: return null
+        return second.takeIf { valid() && it.window?.advancedFrom(first) == true }
     }
 
     private suspend fun <T> fetch(request: Request, read: (Response) -> T?): T? = suspendCancellableCoroutine { cont ->
