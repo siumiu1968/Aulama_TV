@@ -5,7 +5,7 @@
 
 **Aulama TV** 是一款用遙控器操作的直播播放器。按上下鍵轉台，按 OK 看下一節節目，長按 OK 就能換線或調整播放設定。家人只想看電視時，播放器可以自己挑選線路，並記住這部電視上哪些組合播得穩。
 
-[下載 3.0.0 通用版 APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-all-sdk21.apk)　·　[其他架構與版本](https://github.com/siumiu1968/Aulama_TV/releases)　·　[遙控器指南](#遙控器指南)　·　[播放技術](#播放技術)
+[下載 2.8.0 通用版 APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v2.8.0/mytv-android-tv-2.8.0-all-sdk21.apk)　·　[其他架構與版本](https://github.com/siumiu1968/Aulama_TV/releases)　·　[遙控器指南](#遙控器指南)　·　[播放技術](#播放技術)
 
 ## 用遙控器走一遍
 
@@ -18,17 +18,17 @@
 
 **[觀看完整操作影片 · 720p MP4](https://raw.githubusercontent.com/siumiu1968/Aulama_TV/main/docs/media/remote.mp4)**
 
-影片在 Android TV 模擬器錄製。先看開場動畫，再用方向鍵瀏覽頻道、查看稍後節目，最後打開設定，試試開關音效。片中的風景動畫、頻道和節目表都是示範素材。
+影片展示 3.0.0 的介面，在 Android TV 模擬器錄製。目前可下載的正式版為 2.8.0。先看開場動畫，再用方向鍵瀏覽頻道、查看稍後節目，最後打開設定，試試開關音效。片中的風景動畫、頻道和節目表都是示範素材。
 
 ## 安裝與登入
 
 支援 Android 5.0（API 21）或以上的 Android TV 和 Google TV。下載 APK 後，在電視的檔案管理器開啟，按畫面提示安裝。使用舊版正式版的用戶可直接覆蓋安裝，保留本機設定。
 
-| 電視系統 | 下載 3.0.0 |
+| 電視系統 | 下載 2.8.0 |
 | --- | --- |
-| 不確定系統架構 | [通用版](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-all-sdk21.apk) |
-| 64 位元 ARM | [arm64-v8a](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-arm64-v8a-sdk21.apk) |
-| 32 位元 ARM | [armeabi-v7a](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-armeabi-v7a-sdk21.apk) |
+| 不確定系統架構 | [通用版](https://github.com/siumiu1968/Aulama_TV/releases/download/v2.8.0/mytv-android-tv-2.8.0-all-sdk21.apk) |
+| 64 位元 ARM | [arm64-v8a](https://github.com/siumiu1968/Aulama_TV/releases/download/v2.8.0/mytv-android-tv-2.8.0-arm64-v8a-sdk21.apk) |
+| 32 位元 ARM | [armeabi-v7a](https://github.com/siumiu1968/Aulama_TV/releases/download/v2.8.0/mytv-android-tv-2.8.0-armeabi-v7a-sdk21.apk) |
 
 **訪客模式**可直接播放、收藏頻道及管理本機清單。想在其他裝置沿用收藏和自訂來源，可在「設定 → Aulama ID」用手機掃碼配對。
 
@@ -52,6 +52,8 @@
 要使用自己的清單，可在「設定 → 頻道」新增 M3U 或 TVBox 直播源，再到「設定 → 節目」加入 XMLTV 或 XMLTV.GZ 節目單。手機和電視連上同一個區域網絡後，可掃描新增頁面的 QR Code，在手機輸入資料。
 
 ## 播放技術
+
+以下介紹 3.0.0 的播放邏輯。
 
 ### 開台時，先查這部電視的播放紀錄
 
