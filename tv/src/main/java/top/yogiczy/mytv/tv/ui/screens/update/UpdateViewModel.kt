@@ -39,6 +39,13 @@ class UpdateViewModel : ViewModel() {
     val installerLaunched get() = _installerLaunched
 
     private var lastCheckedChannel = ""
+    private var lastPromptedVersion: String? = null
+
+    fun takeStartupNotice(): Boolean {
+        if (!isUpdateAvailable || visible || lastPromptedVersion == latestRelease.version) return false
+        lastPromptedVersion = latestRelease.version
+        return true
+    }
 
     private var _isUpdateAvailable by mutableStateOf(false)
     val isUpdateAvailable get() = _isUpdateAvailable
@@ -121,24 +128,12 @@ class UpdateViewModel : ViewModel() {
 
             val cacheDir = latestFile.parentFile ?: error("更新快取目錄不存在")
             withContext(Dispatchers.IO) { ApkUpdateCache.prepareDownload(cacheDir) }
-            Snackbar.show(
-                "開始下載更新",
-                leadingLoading = true,
-                duration = 10_000,
-                id = "downloadProcess",
-            )
             Downloader.downloadTo(
                 url = _latestRelease.downloadUrl,
                 filePath = ApkUpdateCache.partialFile(cacheDir).path,
             ) { progress ->
                 viewModelScope.launch(Dispatchers.Main.immediate) {
                     _downloadProgress = progress
-                    Snackbar.show(
-                        "正在下載更新: $progress%",
-                        leadingLoading = true,
-                        duration = 10_000,
-                        id = "downloadProcess",
-                    )
                 }
             }
             withContext(Dispatchers.IO) {
@@ -151,7 +146,7 @@ class UpdateViewModel : ViewModel() {
 
             _downloadProgress = 100
             _updateDownloaded = true
-            Snackbar.show("下載完成並已驗證，正在開啟系統安裝畫面")
+            if (!visible) Snackbar.show("更新已下載，可到設定安裝")
             true
         } catch (ex: Exception) {
             log.e("下載更新失敗", ex)

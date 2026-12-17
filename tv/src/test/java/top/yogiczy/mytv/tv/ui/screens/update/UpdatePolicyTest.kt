@@ -23,4 +23,13 @@ class UpdatePolicyTest {
         assertFalse(release.acceptsPackage("app.mobile"))
         assertFalse(release.acceptsPackage(null))
     }
+
+    @Test fun releaseNotesHideDuplicateHeadingAndKeepChanges() {
+        val text = "## Aulama TV 3.0.0\n\n- **開台**更快\n* 改善緩衝"
+        org.junit.Assert.assertEquals(listOf("• 開台更快", "• 改善緩衝"), tvUpdateNotes(text, "3.0.0"))
+    }
+
+    @Test fun releaseNotesMayBeEmpty() {
+        org.junit.Assert.assertTrue(tvUpdateNotes("  \n# v3.0.0", "3.0.0").isEmpty())
+    }
 }

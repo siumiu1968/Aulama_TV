@@ -128,9 +128,9 @@ fun SettingsCategoryUpdate(
 
         item {
             SettingsListItem(
-                headlineContent = "更新強提醒",
-                supportingContent = if (settingsViewModel.updateForceRemind) "自動檢查發現新版時，彈出更新畫面"
-                else "自動檢查發現新版時，只顯示簡短通知",
+                headlineContent = "開啟時顯示更新卡片",
+                supportingContent = if (settingsViewModel.updateForceRemind) "有新版本時，可選擇立即更新或稍後處理"
+                else "有新版本時只顯示簡短通知",
                 trailingContent = {
                     SettingsSwitch(settingsViewModel.updateForceRemind)
                 },

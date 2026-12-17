@@ -54,7 +54,7 @@ fun UpdateScreen(
 
     val downloadUpdate: () -> Unit = {
         coroutineScope.launch {
-            if (updateViewModel.downloadAndUpdate(latestFile)) {
+            if (updateViewModel.downloadAndUpdate(latestFile) && updateViewModel.visible) {
                 pendingInstallerLaunch = true
             }
         }
@@ -137,6 +137,8 @@ fun UpdateScreen(
             channel = settingsViewModel.updateChannel,
         )
         if (!updateAvailable) return@LaunchedEffect
+        lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        if (!updateViewModel.takeStartupNotice()) return@LaunchedEffect
 
         if (settingsViewModel.updateForceRemind) {
             updateViewModel.visible = true
@@ -159,6 +161,7 @@ fun UpdateScreen(
                 .pointerInput(Unit) { detectTapGestures { } },
             onDismissRequest = { updateViewModel.visible = false },
             canInstall = policy.canInstall,
+            currentVersion = currentVersion,
             releaseProvider = { updateViewModel.latestRelease },
             isUpdateAvailableProvider = { updateViewModel.isUpdateAvailable },
             isUpdatingProvider = { updateViewModel.isUpdating },
