@@ -28,7 +28,7 @@ import top.yogiczy.mytv.core.data.utils.Globals
 import top.yogiczy.mytv.core.util.utils.ApkInstallResult
 import top.yogiczy.mytv.core.util.utils.ApkInstaller
 import top.yogiczy.mytv.core.util.utils.ApkUpdateCache
-import top.yogiczy.mytv.tv.ui.material.PopupContent
+import top.yogiczy.mytv.tv.ui.material.SimplePopup
 import top.yogiczy.mytv.tv.ui.material.Snackbar
 import top.yogiczy.mytv.tv.ui.material.SnackbarType
 import top.yogiczy.mytv.tv.ui.screens.settings.SettingsViewModel
@@ -151,7 +151,7 @@ fun UpdateScreen(
         }
     }
 
-    PopupContent(
+    SimplePopup(
         visibleProvider = { updateViewModel.visible },
         onDismissRequest = { updateViewModel.visible = false },
     ) {

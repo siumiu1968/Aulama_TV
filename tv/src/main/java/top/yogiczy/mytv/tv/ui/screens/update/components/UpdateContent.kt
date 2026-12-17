@@ -87,7 +87,7 @@ fun UpdateContent(
         else -> null
     }
 
-    Box(modifier.fillMaxSize().background(Color.Black.copy(alpha = .42f)).padding(24.dp)) {
+    Box(modifier.fillMaxSize().padding(24.dp)) {
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
