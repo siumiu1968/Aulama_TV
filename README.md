@@ -1,166 +1,107 @@
-<p align="center">
-  <img src="./tv/src/main/res/drawable/aulama_tv_logo.png" width="360" alt="Aulama TV" />
-</p>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="./docs/media/skyline.webp">
+  <img src="./docs/media/skyline.svg" width="100%" alt="Aulama TV · Android TV 與 Google TV">
+</picture>
 
-<h1 align="center">Aulama TV</h1>
+**Aulama TV** 是一款用遙控器操作的直播播放器。按上下鍵轉台，按 OK 看下一節節目，長按 OK 就能換線或調整播放設定。家人只想看電視時，播放器可以自己挑選線路，並記住這部電視上哪些組合播得穩。
 
-<p align="center">
-  為 Android TV、Google TV 及 Android 手機而設嘅 Aulama IPTV 播放器。
-</p>
+[下載 3.0.0 通用版 APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-all-sdk21.apk)　·　[其他架構與版本](https://github.com/siumiu1968/Aulama_TV/releases)　·　[遙控器指南](#遙控器指南)　·　[播放技術](#播放技術)
 
-<p align="center">
-  <a href="https://github.com/siumiu1968/Aulama_TV/releases/tag/v2.8.0"><img src="https://img.shields.io/github/v/release/siumiu1968/Aulama_TV?display_name=tag&label=Android%20TV&color=2383e2" alt="Android TV release" /></a>
-  <a href="https://github.com/siumiu1968/Aulama_TV/releases"><img src="https://img.shields.io/github/downloads/siumiu1968/Aulama_TV/total?label=downloads" alt="Downloads" /></a>
-  <a href="https://apilevels.com/"><img src="https://img.shields.io/badge/Android-5.0%2B-3ddc84?logo=android" alt="Android 5.0+" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/siumiu1968/Aulama_TV" alt="MIT License" /></a>
-</p>
+## 用遙控器走一遍
 
-> 目前正式版本：Android TV `2.8.0`、Android 手機 `1.1.3`；Android TV 最新測試版為 `2.7.1-beta.6`。
+<a href="https://raw.githubusercontent.com/siumiu1968/Aulama_TV/main/docs/media/remote.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="./docs/media/channels.webp">
+    <img src="./docs/media/remote.webp" width="100%" alt="實際操作錄影，從頻道選單打開節目表，再轉台並調整設定。按圖開啟 MP4。">
+  </picture>
+</a>
 
-## 2.8.0 更新重點
+**[觀看完整操作影片 · 720p MP4](https://raw.githubusercontent.com/siumiu1968/Aulama_TV/main/docs/media/remote.mp4)**
 
-- **香港節目單跟網頁版同步**：沿用網頁版公開資料及已登入 EPG API，過期時切換來源；頻道列表、快速選單及節目指南同步顯示當前與下一節節目。
-- **自動選線沿用近期經驗**：優先重用本機近期穩播線路及解碼方式；最高管理員可自動嘗試獲授權嘅中轉，手動選線唔會再被舊排名搶返。
-- **修復黑畫面及重複載入**：避免清屏操作佔用影片輸出面，保留自動解碼及線路回退。
-- **節目資訊統一香港時間**：自動更新節目單，短撳及長撳 OK 嘅資訊欄使用同一份資料。
+影片在 Android TV 模擬器錄製。先看開場動畫，再用方向鍵瀏覽頻道、查看稍後節目，最後打開設定，試試開關音效。片中的風景動畫、頻道和節目表都是示範素材。
 
-## 2.7.0 更新重點
+## 安裝與登入
 
-- **即時字幕正式登場**：英文直播支援英文、繁中及中英雙語字幕，配合直播延遲校正、有限重連及背景節流。
-- **播放與選線全面優化**：加入本機網絡經驗、高清優先探測、有界回訪、穩播緩衝及 4K 慢源兼容，減少錯誤降畫質及長時間黑畫。
-- **更新流程更可靠**：已下載安裝包可直接重開系統安裝頁，並自動清理殘缺、舊版及安裝完成檔案。
-- **介面細節改善**：字幕改為白字黑邊、配對頁加入 Aulama ID Logo，設定頁焦點及圓角亦已修正。
-- **按裝置架構下載**：正式版同時提供 Universal、arm64-v8a 及 armeabi-v7a APK，三款版本內容及版本號完全一致。
+支援 Android 5.0（API 21）或以上的 Android TV 和 Google TV。下載 APK 後，在電視的檔案管理器開啟，按畫面提示安裝。使用舊版正式版的用戶可直接覆蓋安裝，保留本機設定。
 
-## 2.6.20 Beta 5 測試重點
+| 電視系統 | 下載 3.0.0 |
+| --- | --- |
+| 不確定系統架構 | [通用版](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-all-sdk21.apk) |
+| 64 位元 ARM | [arm64-v8a](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-arm64-v8a-sdk21.apk) |
+| 32 位元 ARM | [armeabi-v7a](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-armeabi-v7a-sdk21.apk) |
 
-- **字幕畫面更清爽**：移除即時字幕背後嘅大幅半透明黑底，改為白字配黑色外框同輕微陰影，保留原有位置、大小及中英層次。
-- **配對頁加入品牌標誌**：Aulama ID 安全配對頁改用現有品牌 Logo，QR code、一次性配對碼及訪客操作流程保持不變。
+**訪客模式**可直接播放、收藏頻道及管理本機清單。想在其他裝置沿用收藏和自訂來源，可在「設定 → Aulama ID」用手機掃碼配對。
 
-## 2.6.20 Beta 4 測試重點
+**中轉線路只供獲授權的指定 Aulama ID 使用。** 一般登入不會自動取得中轉權限。訪客和未獲授權的帳戶使用直連。可用的中轉地區和來源以帳戶權限及當下服務狀態為準。
 
-- **英文直播即時字幕**：已管理且標示英文語言嘅頻道可由播放控制中心開啟英文、繁中或中英雙語字幕；功能需登入高級會員或以上帳戶。
-- **字幕與直播同步**：按字幕模式將 Media3 直播延遲約 7–10 秒；換線、切台或返回前景後會重新核對實際 live offset，同步失敗會安全關閉字幕，避免錯位顯示。
-- **字幕連線有界自救**：WebSocket 斷線會有限重連；App 進入背景即停止連線，返回前景先重新同步，避免背景繼續佔用連線及字幕額度。
-- **穩定識別字幕來源**：以 M3U `tvg-id`、`tvg-language` 及標準化來源網址建立固定頻道／線路識別，換線時唔會沿用上一條線嘅舊字幕。
-- **4K 開台兼容修正**：4K 直連首幀等待增至 30 秒；Android 7 或以上會在 Media3／IJK 間作最多一次對稱回退，舊 Android TV 保持 IJK，兩種模式都逾時後只清除該候選線路嘅舊播放器偏好。
+## 遙控器指南
 
-## 2.6.20 Beta 3 測試重點
+| 想做的事 | 怎樣按 |
+| --- | --- |
+| 轉台 | 播放時按上、下鍵，也可以用數字鍵輸入台號。 |
+| 找頻道 | 按 OK 打開頻道選單。向左選分類，向右回到頻道，再按 OK 播放。 |
+| 看下一節節目 | 在頻道列表向右展開節目表。選擇未開始且可預約的節目，設定提醒。 |
+| 收藏頻道 | 在頻道列表長按 OK，之後可在「我的收藏」找到。 |
+| 換線或調整畫面 | 播放時長按 OK 或按選單鍵，打開「切換線路」、「播放控制」或「畫面比例」。 |
+| 關閉音效 | 進入「設定 → 一般」，分別調整「開場音效」和「操作音效」。 |
 
-- **高清優先即時測線**：進入頻道後照常立即播放，同時以最多三個輕量 HTTP 探測檢查候選；先揀可用高清線，同畫質再參考本機長期穩定度與速度，全程只維持一個播放器。
-- **尾線會回訪前線**：跌落 720p 後再出現卡頓，會在背景重測前面 1080p；確認恢復先回升。整個播放 session 最多多試一輪，唔會無限循環，原有卡頓偵測門檻冇改。
-- **更新包可重用及自動清理**：下載完成先驗證並原子保存；安裝頁冇彈出時可直接重新開啟，唔使重下載。殘缺、舊版及安裝成功後嘅 APK 會自動清理。
-- **修復更新後遙控器失焦**：下載／安裝失敗後保留更新畫面及正確焦點；設定頁改成完整圓角卡片，避免左側選單露出直角。
-- **電視預設直接連線**：訪客及一般用戶維持直連；最高管理員亦預設直連，香港／日本中轉只會喺手動選擇後使用，失敗時回落直連。
+| 查看節目時間 | 調整播放方式 |
+| :---: | :---: |
+| ![頻道旁的節目表](./docs/media/guide.webp) | ![設定中的播放選項](./docs/media/playback.webp) |
 
-## 2.6.20 Beta 2 測試重點
+要使用自己的清單，可在「設定 → 頻道」新增 M3U 或 TVBox 直播源，再到「設定 → 節目」加入 XMLTV 或 XMLTV.GZ 節目單。手機和電視連上同一個區域網絡後，可掃描新增頁面的 QR Code，在手機輸入資料。
 
-- **按網絡自動學習**：Wi-Fi、Ethernet、流動網絡及 VPN 分開記錄每條線路／播放器嘅成功率、開台速度與穩播時間，下次優先重用當時有效嘅組合。
-- **快開／穩播雙模式**：正常線路維持快速開台；同一線路及解碼模式近期真實重緩衝後，會暫時增加安全緩衝，穩播兩分鐘後自動回復快開。
-- **換網唔誤傷線路**：網絡切換造成嘅舊連線中斷唔會當成來源失效；特別重連有次數上限，避免網絡抖動形成無限重試。
-- **保護本機紀錄**：新健康紀錄只保存不可逆線路指紋，常見 token 更新後仍可沿用經驗，唔會新增完整簽名網址紀錄。
-- **保持合理直播時效**：冇強制一至兩分鐘延遲；只採用有界緩衝，避免短 HLS 滑動視窗出現過期片段或追唔上直播。
+## 播放技術
 
-## 2.6.20 Beta 1 測試重點
+### 開台時，先查這部電視的播放紀錄
 
-- **有限自動恢復**：硬卡死會依次嘗試相容播放器、同線重載及後備線；全部用盡後停止，避免無限黑畫重試。
-- **一鍵重新嘗試**：終端錯誤會顯示遙控器可直接操作嘅重試掣，返回 App 後亦會重新取得焦點。
-- **保留仍有畫面嘅播放器**：低幀率或掉幀只作軟警告，唔再拆走其實仍然出緊畫嘅引擎；真正凍畫仍會即時自救。
-- **非標準 HLS 相容**：已知無 `.m3u8` 副檔名嘅直播網址會直接用 HLS 解析，減少錯誤容器探測同開台延遲。
-- **杜絕舊重試競態**：停止、換線或到達失敗畫面後，舊播放器 callback／延遲任務唔會再偷偷重開。
-- **較合理首幀時間**：1080p 直連等待 15 秒，底層載入逾時延後作安全網，避免兩個 watchdog 同一刻互相打斷。
+同一個頻道可能有幾個來源，每個來源又可能有多種連接方式。自動模式會參考近期成功出畫、持續播放時間、失敗及停頓紀錄來排序。曾經穩定播放的 1080p 來源，有機會排在經常停頓的 4K 來源前面。
 
-## 2.6.19 更新重點
+- **分開記錄網絡環境。** 本機按 Wi-Fi、有線網絡、流動網絡和 VPN 等類型區分紀錄。分類過程不儲存 Wi-Fi 名稱或 IP，因此兩個不同的 Wi-Fi 仍屬同一類型。
+- **區分直連與中轉。** 同一來源經不同地區中轉時各有紀錄。某個地區失敗，不會直接把其他地區視為失效。舊紀錄的影響會隨時間減弱。
+- **限制探測流量。** 需要檢查候選來源時，探測器最多同時執行兩個檢查。它會辨認錯誤頁面、讀取 HLS 清單並檢查片段，避免同時完整播放多條流。
+- **尊重手動選擇。** 想指定來源時，可從「切換線路」選擇。畫面會區分偏好的連接方式和目前實際使用的線路。
 
-- **卡死自動恢復**：直播連續緩衝約 12 秒後會主動自救，唔再長時間停喺無聲定格畫面。
-- **統一恢復次序**：依次嘗試換解碼引擎、同線重載、切換後備線，冇後備時重載原線。
-- **修正 IJK 漏報**：播放器停止輸出但殘留 FPS 數據時，仍可正確判斷播放卡死。
-- **修正 Media3 監察**：正常緩衝唔會再錯誤重設首幀狀態或取消載入逾時。
-- **減少反覆重開**：短暫波動保持保守處理，同時重新啟動健康監察，避免永久失去自救。
+### 播放後，持續量度收到多少可播放內容
 
-## 2.6.18 更新重點
+連線很快也可能播幾秒就停。假設一段 24 秒的觀察時間內，畫面實際播放了 21 秒，緩衝由 6 秒跌至 1 秒，這段時間只補進了 16 秒影片。即使某一刻下載速度很高，整段的供應率仍只有約 67%。
 
-- **修復 App 內更新下載失敗**：GitHub Release 回應較慢時不會再因 10 秒讀取逾時而中止。
-- **降低更新記憶體佔用**：APK 改為串流寫入儲存空間，不再一次載入整個檔案。
-- **避免殘缺 APK**：下載中斷會清理未完成檔案，保留既有 SHA-256 完整性校驗。
-
-## 2.6.17 更新重點
-
-- **4K 開台更穩定**：翡翠台等 4K 線路會先嘗試同一來源嘅 Media3，再切換 IJK；其後才會測試其他 4K，最後先降至 1080p。
-- **記住成功播放器**：同一線路經 IJK 成功播放後，下次會直接沿用 IJK，避免重複已知失敗嘅 Media3 流程。
-- **減少錯誤切線**：當解碼及畫面輸出 FPS 仍然健康，唔會再只因直播時間軸短暫停頓而誤判卡死。
-- **合理等待首幀**：4K 直連會等候最多 15 秒，俾高碼率直播足夠時間完成連線及解碼。
-- **分開記錄線路健康度**：直接連線、香港及日本中轉各自計算表現，避免某一連線地區失敗後誤傷其他地區。
-- **完整同步頻道標誌**：補齊中國及國際頻道標誌；將外站限流、失效連結及舊裝置難以載入嘅 SVG 統一改用 Aulama 同源 PNG，與網頁版保持一致。
-
-## 新版介面
-
-### 頻道與節目指南
-
-<img src="./screenshots/aulama-tv-channel-guide.png" width="100%" alt="Aulama TV 頻道及節目指南" />
-
-頻道清單、目前／下一節節目、播放資訊及節目指南會保持同一個遙控器操作流程；節目資料按香港時間顯示。
-
-### 智能播放線路
-
-<img src="./screenshots/aulama-tv-smart-routes.png" width="100%" alt="Aulama TV 智能播放線路面板" />
-
-電視預設直接連線；最高管理員可手動切換香港或日本中轉，亦可為個別來源設定優先次序。
-
-## 功能
-
-- **遙控器優先介面**：適配 Android TV、Google TV 及 D-pad；清晰顯示焦點、目前狀態及可操作項目。
-- **節目單**：顯示目前、下一節與當日節目；支援 XMLTV／XMLTV.GZ 自訂來源。
-- **智能多線路**：按畫質、連線地區、成功率、啟動速度、卡頓與近期穩定觀看表現排列候選線路；播放異常會先嘗試同一來源嘅相容播放器，再平順切換後備。
-- **手動優先**：可為同一頻道排定多條優先線路；首選失敗後會按高清、可用性及本機經驗繼續後備。
-- **Aulama ID**：訪客可直接使用；登入後可用 QR Code／配對碼同步收藏、自訂 M3U 及線路優先次序。
-- **即時字幕**：已管理英文直播源可為高級會員提供英文、繁中或中英雙語字幕，並以有界直播延遲保持同步。
-- **播放相容性**：按裝置能力選擇合適的解碼及色彩路徑，舊 Android TV 不支援 HDR 時會避開不合適線路。
-- **個人化**：支援收藏、數字選台、換台反轉、自訂 M3U／TVBox 清單與自訂節目單。
-
-## 下載
-
-| 平台 | 版本 | 下載 |
-| --- | --- | --- |
-| Android TV／Google TV 測試版 | `2.7.1-beta.6` | [下載 Beta APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v2.7.1-beta.6/mytv-android-tv-2.7.1-beta.6-all-sdk21.apk) |
-| Android TV／Google TV（通用版） | `2.8.0` | [下載 Universal APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v2.8.0/mytv-android-tv-2.8.0-all-sdk21.apk) |
-| Android TV／Google TV（64 位元） | `2.8.0` | [下載 arm64-v8a APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v2.8.0/mytv-android-tv-2.8.0-arm64-v8a-sdk21.apk) |
-| Android TV／Google TV（32 位元） | `2.8.0` | [下載 armeabi-v7a APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v2.8.0/mytv-android-tv-2.8.0-armeabi-v7a-sdk21.apk) |
-| Android 手機 | `1.1.3` | [下載 APK](https://github.com/siumiu1968/Aulama_TV/releases/tag/android-v1.1.3) |
-| 網頁版 | 最新版 | [開啟 Aulama IPTV](https://aulama.org/iptv/) |
-
-## 基本操作
-
-- `上／下`：切換頻道或移動焦點。
-- `OK`：確認目前選項。
-- `Menu／選單鍵`：開啟播放控制中心，再進入節目指南、切換線路、畫面比例或設定。
-- `左／右`：在支援嘅播放畫面快速調整線路；所有設定均可由遙控器完整操作。
-- `數字鍵`：直接選台。
-
-## 自訂內容
-
-App 支援匯入自己擁有或獲授權嘅 M3U／TVBox 直播源，以及 XMLTV／XMLTV.GZ 節目單。Aulama ID 為自選功能，未登入仍可播放及管理本機內容。
-
-## 開發
-
-需求：Android SDK、JDK 17、Android 5.0（API 21）或以上裝置。
-
-```bash
-./gradlew :tv:assembleRelease
-./gradlew :mobile:assembleRelease
+```text
+收到的影片秒數 ≈ 觀察時間 − 停頓時間 ＋ 期末緩衝 − 期初緩衝
+持續供應率 ≈ 收到的影片秒數 ÷ 觀察時間
 ```
 
-主要模組：
+播放器直接讀取 Media3 或 IJK 的緩衝狀態，無需另開一條影片測速。一般用 24 秒觀察，供應嚴重不足而且已經長時間停頓時，最快約 12 秒便可判斷。只有供應率偏低、緩衝見底，並同時出現持續消耗或實際停頓，才會降低這條線路的評價。這樣可以容許直播伺服器分批送出片段。
 
-- `tv/`：Android TV／Google TV 體驗。
-- `mobile/`：Android 手機體驗。
-- `core/`：播放、清單、節目單及同步共用邏輯。
+### Media3 如何動態調整緩衝
 
-## 使用聲明
+開台和播放途中使用不同門檻。正常開台先沿用原本的首播設定。出畫並開始播放後，才按每段影片的長度與下載耗時調節預留量。
 
-本項目只提供播放器與清單管理功能，不擁有、託管或保證任何第三方直播內容。請只匯入你有權使用嘅來源，並遵守所在地法律及內容供應商條款。
+| 觀察到的情況 | 播放器的反應 |
+| --- | --- |
+| 一段 2 秒影片用了 1.8 秒下載 | 記下一次慢速樣本，暫時維持原設定。 |
+| 連續兩段下載耗時都達片長的 90%，或播放中重新緩衝 | 一般裝置把補充緩衝的上下限各增加 4 秒，額外預留最多 8 秒。低記憶體裝置最多額外預留 2 秒。 |
+| 連續收到至少 45 秒影片，每段下載耗時不超過片長的 70% | 收回一級預留量，直到回到原有設定。 |
+| 已經達到原本的恢復播放條件 | 視可用直播延遲決定是否多等一點，額外等候最多約 1 秒。 |
 
-## 致謝
+調整時會保留已下載的內容，毋須重開播放器。預留量是播放器願意接收的上限，實際能儲起多少仍取決於來源已經發佈的片段。若來源長期送得比播放慢，緩衝只能暫時吸收落差。
 
-- [my-tv](https://github.com/lizongying/my-tv)
-- [fanmingming/live](https://github.com/fanmingming/live)
+### 分辨網絡斷流和解碼停格
+
+**有聲音、畫面卻停住**時，單看播放時間可能以為一切正常。播放器會一併觀察首幀、畫面輸出、播放時鐘、緩衝和音訊供應。符合異常條件時，自動模式可嘗試同一來源的其他播放器或解碼方式，再按情況切換後備來源。
+
+- Media3 使用 ExoPlayer，支援裝置解碼器回退。IJK 提供另一條播放路徑，部分非 4K 來源可使用軟件解碼。可選方式取決於系統版本、畫質和裝置能力。
+- 中轉 HLS 清單若長時間沒有新片段，緩衝又持續下降，播放器可提前準備後備線路。原線恢復時會取消不必要的切換。
+- 開場標誌使用預先製作的透明動畫，讓影片解碼器可以準備直播。Android 9 起優先使用動畫 WebP，較舊的系統使用同一動畫的預製影格。
+
+## 開發與授權
+
+使用 JDK 17 和 Android SDK。電視介面以 Kotlin、Jetpack Compose 製作。以下指令只建置電視版及執行相關單元測試。
+
+```sh
+./gradlew :tv:assembleDebug :tv:testDebugUnitTest :core:data:testDebugUnitTest
+```
+
+可從[選線紀錄](./tv/src/main/java/top/yogiczy/mytv/tv/ui/utils/IptvRouteHealthStore.kt)、[來源探測](./tv/src/main/java/top/yogiczy/mytv/tv/ui/utils/IptvRouteProbe.kt)、[供應率量度](./tv/src/main/java/top/yogiczy/mytv/tv/ui/utils/LiveSupplyMeter.kt)和[動態緩衝](./tv/src/main/java/top/yogiczy/mytv/tv/ui/screens/videoplayer/player/LiveBuffer.kt)閱讀播放邏輯。[共用資料層](./core/data)處理頻道清單和節目資料。
+
+本項目以 [MIT 授權](./LICENSE) 發布，感謝 [my-tv](https://github.com/lizongying/my-tv) 和 [fanmingming/live](https://github.com/fanmingming/live)。第三方直播內容的權利屬原權利人所有，請只使用自己擁有或獲授權的來源。
