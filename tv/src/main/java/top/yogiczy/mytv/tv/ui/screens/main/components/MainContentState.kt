@@ -19,6 +19,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine   // 1. 新增
 import androidx.compose.ui.platform.LocalContext          // 2. 新增
 import android.os.Build
 import android.content.Context
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveEdge
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LivePlaylistGuard
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.RelayDrainMonitor
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.isLikelyHlsStreamUrl
@@ -213,6 +214,22 @@ internal fun bypassStaleFeed(
     }
 }
 
+// Poll only the HLS windows that actually rendered a picture on this tune.
+// Restrict the watch to two small playlists at a time, never media segments.
+private data class InterruptedLive(
+    val index: Int,
+    var candidate: AulamaPlaybackCandidate,
+    val owner: String?,
+    val guard: LivePlaylistGuard,
+    var notified: LiveEdge? = null,
+)
+
+internal fun liveReturnDelayMs(round: Int): Long = when {
+    round < 30 -> 1_000L
+    round < 100 -> 2_000L
+    else -> 5_000L
+}
+
 private data class VerifiedBackup(
     val region: AulamaPlaybackCandidate? = null,
     val source: AulamaAccountManager.PreparedPlan? = null,
@@ -256,6 +273,8 @@ class MainContentState(
     private var routeAttemptOrder = emptyList<Int>()
     private var routeAttemptCursor = 0
     private val liveGuards = mutableMapOf<Int, LivePlaylistGuard>()
+    private val interruptedLive = mutableMapOf<Int, InterruptedLive>()
+    private var liveReturnJob: Job? = null
     private var routeAttemptPass = 0
     private val firstPassDirectModes = mutableMapOf<Int, IptvPlaybackMode>()
     private val routeLastAttemptAt = mutableMapOf<Int, Long>()
@@ -399,6 +418,8 @@ class MainContentState(
 
         videoPlayerState.onFirstFrame {
             opening.firstFrame()
+            liveReturnJob?.cancel()
+            liveReturnJob = null
             // Leave bandwidth to the live picture. A later failure can start a fresh check.
             routeProbeJob?.cancel()
             routeProbeJob = null
@@ -561,6 +582,17 @@ class MainContentState(
                 return@onPlaybackDegraded
             }
             lastFailureHandledKey = failedHealthKey
+            if (routeSuccessRecorded && _currentPlaybackEpgProgramme == null &&
+                (reason == "playlist-stuck" || reason == "long-rebuffer")
+            ) {
+                val feed = _currentChannel.routes.indexOfFirst { sharesLiveFeed(failedRoute, it) }
+                val guard = liveGuards[feed]
+                val candidate = currentPlaybackCandidate()
+                if (guard?.hasFailure == true && candidate != null) {
+                    interruptedLive[feed] = InterruptedLive(_currentChannelUrlIdx, candidate, transportOwner, guard)
+                    watchLiveReturn()
+                }
+            }
             finishCurrentWatchSession()
             if (mustRecover) startRoutePreflight()
             val shouldReload = shouldReloadCurrentCandidate(
@@ -931,6 +963,9 @@ class MainContentState(
         routeProbeCompletedAt = 0L
         lastStartupProbeAt = 0L
         recoveryBudget.reset()
+        liveReturnJob?.cancel()
+        liveReturnJob = null
+        interruptedLive.clear()
         liveGuards.clear()
         softDegradationNoticeBudget.reset()
         lastFailureHandledKey = null
@@ -1202,6 +1237,74 @@ class MainContentState(
             message = "所有可用線路暫時無法播放，請重新嘗試或切換頻道",
             onRetry = ::retryPlaybackSession,
         )
+        if (interruptedLive.isNotEmpty() && _currentPlaybackEpgProgramme == null &&
+            liveReturnJob?.isActive != true
+        ) watchLiveReturn()
+    }
+
+    private fun watchLiveReturn() {
+        liveReturnJob?.cancel()
+        val generation = recoveryGeneration
+        val channel = _currentChannel
+        val feeds = interruptedLive.values.toList().asReversed()
+        fun valid() = generation == recoveryGeneration && channel == _currentChannel &&
+            videoPlayerState.canResumeLive && !routeSuccessRecorded && _currentPlaybackEpgProgramme == null
+        fun allowed(target: InterruptedLive) = target.candidate.transport == AulamaPlaybackTransport.DIRECT ||
+            (target.owner != null && target.owner == AulamaAccount.manager.accountOwnerId() &&
+                AulamaAccount.manager.isSuperAdmin() && target.candidate.id in selectionTransportIds())
+        suspend fun awaitFresh(lane: List<InterruptedLive>, phaseMs: Long): Pair<InterruptedLive, LiveEdge>? {
+            var round = 0
+            // The two lanes have independent clocks. One slow upstream or
+            // authorization renewal cannot delay polling the other one.
+            delay(phaseMs)
+            while (true) {
+                delay(liveReturnDelayMs(round))
+                if (!awaitPlaybackForeground(generation, channel) || !valid()) return null
+                val target = lane[round % lane.size]
+                round++
+                if (!allowed(target)) continue
+                val route = channel.routes[target.index]
+                val edge = if (target.candidate.transport == AulamaPlaybackTransport.RELAY) {
+                    val window = RelayStandby.readWindow(target.candidate)
+                    if (window == null && round % 6 == 0 && valid() && allowed(target)) {
+                        // A signed URL may expire during a long outage.
+                        val refreshed = withTimeoutOrNull(RELAY_RESOLUTION_TIMEOUT_MS) {
+                            AulamaAccount.manager.playbackCandidates(route.url, route.referrer, route.userAgent)
+                        }?.firstOrNull { it.id == target.candidate.id && it.transport == AulamaPlaybackTransport.RELAY }
+                        if (refreshed != null && valid() && allowed(target)) target.candidate = refreshed
+                    }
+                    window?.let { LiveEdge(it.sequence + it.segments, null) }
+                } else {
+                    IptvRouteProbe.liveEdgeFor(route)
+                }
+                if (edge != null && target.guard.ready(edge, target.notified) && valid() && allowed(target)) {
+                    return target to edge
+                }
+            }
+        }
+        liveReturnJob = coroutineScope.launch {
+            // Give a ready backup the first opportunity. If a replacement
+            // hangs, don't wait for the whole route/decoder pass to finish.
+            val lanes = feeds.filter(::allowed).withIndex().groupBy({ it.index % 2 }, { it.value })
+            val (target, end) = RelayStandby.firstVerified(lanes.map { (index, lane) ->
+                suspend { awaitFresh(lane, index * 150L) }
+            }) ?: return@launch
+            if (!valid() || !allowed(target)) return@launch
+            target.notified = end
+            recoveryGeneration++
+            routeRevisitJob?.cancel()
+            softRouteRescanJob?.cancel()
+            // Keep the failed edge through prepare. A stale CDN response
+            // between this check and the first real GET must still fail.
+            routeAttemptPass = 0
+            routeProbeResults = emptyList()
+            routeAttemptOrder = listOf(target.index) +
+                buildRouteAttemptOrder(channel, null).filterNot { it == target.index }
+            routeAttemptCursor = 0
+            _currentChannelUrlIdx = target.index
+            log.d("TVTune new live segment, resuming")
+            prepareCurrentRoute(retrying = true, resumeTransport = target.candidate.id)
+        }
     }
 
     private fun retryPlaybackSession() {
@@ -1492,6 +1595,7 @@ class MainContentState(
         retrying: Boolean = false,
         selectionHealth: Map<String, IptvRouteHealth>? = null,
         handoff: AulamaAccountManager.PreparedPlan? = null,
+        resumeTransport: String? = null,
     ) {
         clearRecoveryPlan()
         neighbourJob?.cancel()
@@ -1551,7 +1655,8 @@ class MainContentState(
 
         // Only bypass a relay plan for a proven direct winner or a paired
         // outage. A late plan adds backups without replacing the live player.
-        val startDirect = _currentPlaybackEpgProgramme == null && handoff?.opening == null &&
+        val startDirect = resumeTransport == "direct" || (resumeTransport == null &&
+            _currentPlaybackEpgProgramme == null && handoff?.opening == null &&
             _playbackTransportPreferenceId == "auto" && run {
                 val health = selectionHealth ?: IptvRouteHealthStore.snapshot()
                 val network = currentIptvNetworkScope(context)
@@ -1559,7 +1664,7 @@ class MainContentState(
                 IptvRouteHealthStore.prefersStableDirect(baseRoute, ids, health, network, supportsHdrOutput) ||
                     (!isManualRoute && routeAttemptPass == 0 && _currentChannelUrlIdx !in firstPassDirectModes &&
                         IptvRouteHealthStore.tryDirectDuringRelayOutage(baseRoute, ids, health, network))
-            }
+            })
         transportAttemptCursor = 0
         if (startDirect) {
             transportAttempts = AulamaPlaybackPolicy.candidates(directRoute.url, false, emptyList())
@@ -1569,7 +1674,7 @@ class MainContentState(
             transportAttempts = emptyList()
             videoPlayerState.showRetryNotice(if (retrying) "自動切換線路中" else "正在選擇最佳線路")
         }
-        resolveTransportPlan(baseRoute, directRoute, generation, startDirect, retrying, handoff)
+        resolveTransportPlan(baseRoute, directRoute, generation, startDirect, retrying, handoff, resumeTransport)
     }
 
     // A cold start may have begun playing before the account was restored. Attach
@@ -1620,6 +1725,7 @@ class MainContentState(
         startDirect: Boolean,
         retrying: Boolean,
         handoff: AulamaAccountManager.PreparedPlan? = null,
+        resumeTransport: String? = null,
     ) {
         val owner = AulamaAccount.manager.accountOwnerId()
         transportOwner = owner
@@ -1663,7 +1769,7 @@ class MainContentState(
                 ) ?: return@launch
                 return@launch
             }
-            transportAttempts = ranked
+            transportAttempts = if (resumeTransport == null) ranked else ranked.sortedBy { it.id != resumeTransport }
             transportAttemptCursor = 0
             if (transportAttempts.isEmpty()) {
                 if (!playNextRoute(forceSwitch = true)) showPlaybackExhausted("relay-unavailable")
@@ -1760,6 +1866,7 @@ class MainContentState(
             firstFrameTimeoutMs = IptvPlaybackHealthPolicy.firstFrameTimeoutMsFor(
                 quality = baseRoute.quality,
                 isRelay = attempt.transport == AulamaPlaybackTransport.RELAY,
+                recoveringLive = interruptedLive.isNotEmpty() && _currentPlaybackEpgProgramme == null,
             ),
         )
         if (routeAttemptPass == 0 && attempt.transport == AulamaPlaybackTransport.DIRECT) {
@@ -1916,6 +2023,7 @@ class MainContentState(
         ) {
             if (!retrying) {
                 routeSelection.selectManual(_currentChannelUrlIdx)
+                liveReturnJob?.cancel()
                 softRouteRescanJob?.cancel()
                 softRouteRescanJob = null
             }

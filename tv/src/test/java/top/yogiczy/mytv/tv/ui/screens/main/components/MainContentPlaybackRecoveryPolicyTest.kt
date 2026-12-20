@@ -10,6 +10,12 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun liveReturnPollsQuicklyThenBacksOffWithoutWaitingThirtySeconds() {
+        assertEquals(1_000L, liveReturnDelayMs(0))
+        assertEquals(2_000L, liveReturnDelayMs(30))
+        assertEquals(5_000L, liveReturnDelayMs(100))
+    }
+
     @Test fun aMirrorIsDeferredInEitherDirectionAndNeverDeleted() {
         val routes = listOf(
             ChannelRoute("https://example.test/entry", ChannelQuality.UHD_4K, "4K 主線"),

@@ -53,6 +53,8 @@ class VideoPlayerFallbackPolicyTest {
         assertFalse(shouldTryFirstFrameDecoderFallback(ChannelQuality.FULL_HD, 0, 0))
         assertTrue(shouldTryFirstFrameDecoderFallback(ChannelQuality.FULL_HD, 1920, 1080))
         assertTrue(shouldTryFirstFrameDecoderFallback(ChannelQuality.UHD_4K, 0, 0))
+        assertFalse(shouldTryFirstFrameDecoderFallback(ChannelQuality.UHD_4K, 0, 0, recoveringLive = true))
+        assertTrue(shouldTryFirstFrameDecoderFallback(ChannelQuality.UHD_4K, 3840, 2160, recoveringLive = true))
     }
 
     @Test

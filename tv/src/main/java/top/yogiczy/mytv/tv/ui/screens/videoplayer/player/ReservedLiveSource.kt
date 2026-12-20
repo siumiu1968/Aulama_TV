@@ -24,10 +24,27 @@ internal fun reserveStartUs(
 internal fun retryAtNormalOffset(extended: Boolean, started: Boolean, status: Int?): Boolean =
     extended && !started && (status == 404 || status == 410)
 
+// Media3 normally starts several segments behind the edge. A playlist with
+// just one new segment would therefore pass the guard but replay old video.
+internal fun resumeStartUs(
+    previous: LiveEdge, sequence: Long, startTimeUs: Long?, segmentStarts: List<Long>,
+): Long? {
+    val index = if (previous.endTimeUs != null && startTimeUs != null) {
+        segmentStarts.indexOfFirst { startTimeUs + it >= previous.endTimeUs }
+    } else {
+        val offset = previous.endExclusive - sequence
+        if (offset !in 0L until segmentStarts.size.toLong()) return null
+        offset.toInt()
+    }
+    return segmentStarts.getOrNull(index)
+}
+
 // Select an already published segment before the first load. No seek when
 // the manifest refreshes and no new downloads outside Media3's normal queue.
 @OptIn(UnstableApi::class)
-internal class ReservedLiveSource(child: MediaSource, private val lowRam: Boolean) : WrappingMediaSource(child) {
+internal class ReservedLiveSource(
+    child: MediaSource, private val lowRam: Boolean, private val resumeAfter: LiveEdge? = null,
+) : WrappingMediaSource(child) {
     @Volatile var extended = false
         private set
 
@@ -35,6 +52,19 @@ internal class ReservedLiveSource(child: MediaSource, private val lowRam: Boolea
         if (newTimeline.windowCount != 1) return super.onChildSourceInfoRefreshed(newTimeline)
         val window = newTimeline.getWindow(0, Timeline.Window())
         val playlist = (window.manifest as? HlsManifest)?.mediaPlaylist
+        if (resumeAfter != null && playlist != null && window.isDynamic && !playlist.hasEndTag) {
+            val start = resumeStartUs(
+                resumeAfter, playlist.mediaSequence, playlist.startTimeUs.takeIf { playlist.hasProgramDateTime },
+                playlist.segments.map { it.relativeStartTimeUs },
+            ) ?: return super.onChildSourceInfoRefreshed(newTimeline)
+            return refreshSourceInfo(object : ForwardingTimeline(newTimeline) {
+                override fun getWindow(index: Int, out: Timeline.Window, projectionUs: Long): Timeline.Window {
+                    super.getWindow(index, out, projectionUs)
+                    if (out.defaultPositionUs != C.TIME_UNSET) out.defaultPositionUs = maxOf(start, out.defaultPositionUs)
+                    return out
+                }
+            })
+        }
         val config = window.liveConfiguration
         if (playlist == null || !window.isDynamic || playlist.hasEndTag ||
             playlist.startOffsetUs != C.TIME_UNSET || playlist.segments.size !in 3..120 ||

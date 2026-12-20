@@ -158,7 +158,8 @@ internal fun shouldTryFirstFrameDecoderFallback(
     quality: ChannelQuality?,
     videoWidth: Int,
     videoHeight: Int,
-): Boolean = quality == ChannelQuality.UHD_4K || (videoWidth > 0 && videoHeight > 0)
+    recoveringLive: Boolean = false,
+): Boolean = (quality == ChannelQuality.UHD_4K && !recoveringLive) || (videoWidth > 0 && videoHeight > 0)
 
 internal fun shouldTryPlaybackModeFallbackForDegradation(reason: String): Boolean = reason !in setOf(
     "playlist-stuck",
@@ -292,6 +293,8 @@ class VideoPlayerState(
     private var pausedByUser = false
     private var terminalRetryAction: (() -> Unit)? = null
     private var continuousHealthStartMs = 0L
+    internal val canResumeLive: Boolean
+        get() = appInForeground && !pausedByUser
     val isPlaybackForeground: Boolean
         get() = appInForeground
     /** 顯示模式 */
@@ -651,8 +654,12 @@ class VideoPlayerState(
         // Telemetry must be captured before an engine fallback consumes the event. It lets the
         // next attempt of the same route + decoder choose the stable buffer profile.
         onPlaybackIssueObservedListeners.forEach { it(reason) }
+        // Reopening an unchanged playlist with another decoder just replays
+        // the old window. Keep decoder fallback for an advancing source.
+        val stalledPlaylist = reason == "long-rebuffer" && (instance as? Media3VideoPlayer)
+            ?.stalledPlaylist(IptvPlaybackHealthPolicy.longRebufferTimeoutMs) == true
         if (
-            allowPlaybackModeFallback &&
+            allowPlaybackModeFallback && !stalledPlaylist &&
             attemptedPlaybackModes.size == 1 &&
             tryPlaybackModeFallback()
         ) return
@@ -676,6 +683,7 @@ class VideoPlayerState(
             allowPlaybackModeFallback = when (reason) {
                 IptvDegradationReason.FirstFrameTimeout -> shouldTryFirstFrameDecoderFallback(
                     currentRoute?.quality, metadata.videoWidth, metadata.videoHeight,
+                    recoveringLive = currentFirstFrameTimeoutMs == IptvPlaybackHealthPolicy.liveRecoveryTimeoutMs,
                 )
                 // Before 12 s only a progressing standby may interrupt playback.
                 // At the deadline the decoder already proved it can render this

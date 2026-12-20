@@ -126,18 +126,21 @@ internal object RelayStandby {
             !candidate.url.startsWith("https://") || !AulamaSyncProtocol.isSafePlanUrl(candidate.url)
         ) return false
         return withTimeoutOrNull(11_000L) {
-            confirm(startup, stillNeeded) {
-                val auth = AulamaPlaybackAuthorization.headersFor(candidate.url)
-                if (candidate.authorization == AulamaCandidateAuthorization.BEARER && auth.isEmpty()) {
-                    return@confirm null
-                }
-                val request = Request.Builder().url(candidate.url).apply {
-                    auth.forEach { (key, value) -> header(key, value) }
-                    header("Cache-Control", "no-cache")
-                }.build()
-                fetch(request) { response -> window(response.body!!.source().readUtf8()) }
-            }
+            confirm(startup, stillNeeded) { readWindow(candidate) }
         } ?: false
+    }
+
+    internal suspend fun readWindow(candidate: AulamaPlaybackCandidate): Window? {
+        if (candidate.transport != AulamaPlaybackTransport.RELAY ||
+            !candidate.url.startsWith("https://") || !AulamaSyncProtocol.isSafePlanUrl(candidate.url)
+        ) return null
+        val auth = AulamaPlaybackAuthorization.headersFor(candidate.url)
+        if (candidate.authorization == AulamaCandidateAuthorization.BEARER && auth.isEmpty()) return null
+        val request = Request.Builder().url(candidate.url).apply {
+            auth.forEach { (key, value) -> header(key, value) }
+            header("Cache-Control", "no-cache")
+        }.build()
+        return fetch(request) { response -> window(response.body!!.source().readUtf8()) }
     }
 
     // Only a first-party, authenticated HLS manifest is eligible. The strict

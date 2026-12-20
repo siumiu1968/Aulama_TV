@@ -7,6 +7,14 @@ import org.junit.Test
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 
 class IptvPlaybackHealthPolicyTest {
+    @Test fun recoveryAfterAnActualLiveStallDoesNotWaitForTheColdStartDeadline() {
+        for (relay in listOf(true, false)) {
+            assertEquals(7_000L, IptvPlaybackHealthPolicy.firstFrameTimeoutMsFor(
+                ChannelQuality.UHD_4K, relay, recoveringLive = true,
+            ))
+        }
+    }
+
     @Test fun shortenOnlyAnUnresponsiveRetryWithAnotherOption() {
         val policy = IptvPlaybackHealthPolicy
         org.junit.Assert.assertTrue(policy.unresponsiveRelayRetry(true, false, 0, 0, true))

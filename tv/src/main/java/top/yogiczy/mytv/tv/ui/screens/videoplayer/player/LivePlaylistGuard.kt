@@ -21,11 +21,23 @@ internal data class LiveEdge(val endExclusive: Long, val endTimeUs: Long?) {
 internal class LivePlaylistGuard {
     @Volatile private var failed: LiveEdge? = null
     val hasFailure get() = failed != null
+    val resumeAfter get() = failed
     fun block(edge: LiveEdge) { failed = edge }
     fun accepts(edge: LiveEdge): Boolean = failed?.let { edge.advances(it) } ?: true
+
+    fun ready(edge: LiveEdge?, notified: LiveEdge?): Boolean =
+        edge != null && hasFailure && accepts(edge) && (notified == null || edge.advances(notified))
 }
 
 internal class StaleLiveWindow : Exception()
+
+@OptIn(UnstableApi::class)
+internal fun HlsMediaPlaylist.liveEdge(): LiveEdge? {
+    if (hasEndTag || segments.isEmpty() || trailingParts.isNotEmpty() ||
+        mediaSequence !in 0..(Long.MAX_VALUE - segments.size)
+    ) return null
+    return LiveEdge(mediaSequence + segments.size, endTimeUs.takeIf { hasProgramDateTime })
+}
 
 // Reject an unchanged retry before Media3 queues the first old segment. Only
 // inspect the opening window. Normal refresh, variant selection and transient
@@ -34,6 +46,10 @@ internal class StaleLiveWindow : Exception()
 internal class LivePlaylistParser(private val guard: LivePlaylistGuard) : HlsPlaylistParserFactory {
     private val delegate = DefaultHlsPlaylistParserFactory()
     @Volatile private var edge: LiveEdge? = null
+    @Volatile private var lastAdvanceNs = 0L
+
+    fun unchangedFor(durationMs: Long) =
+        edge != null && System.nanoTime() - lastAdvanceNs >= durationMs * 1_000_000
 
     fun markFailed() { edge?.let(guard::block) }
 
@@ -47,17 +63,17 @@ internal class LivePlaylistParser(private val guard: LivePlaylistGuard) : HlsPla
     private fun observe(parser: ParsingLoadable.Parser<HlsPlaylist>) =
         ParsingLoadable.Parser<HlsPlaylist> { uri, input ->
             val list = parser.parse(uri, input)
-            if (list is HlsMediaPlaylist && !list.hasEndTag && list.segments.isNotEmpty() &&
-                list.trailingParts.isEmpty() && list.mediaSequence in 0..(Long.MAX_VALUE - list.segments.size)
-            ) {
-                val next = LiveEdge(list.mediaSequence + list.segments.size, list.endTimeUs.takeIf { list.hasProgramDateTime })
+            (list as? HlsMediaPlaylist)?.liveEdge()?.let { next ->
                 val previous = edge
                 if (previous == null && !guard.accepts(next)) {
                     throw ParserException.createForMalformedManifest("Stale live window", StaleLiveWindow())
                 }
                 // The reset response itself can be much older than the last
                 // window delivered to the player. Never lower the saved edge.
-                if (previous == null || next.advances(previous)) edge = next
+                if (previous == null || next.advances(previous)) {
+                    lastAdvanceNs = System.nanoTime()
+                    edge = next
+                }
             }
             list
         }

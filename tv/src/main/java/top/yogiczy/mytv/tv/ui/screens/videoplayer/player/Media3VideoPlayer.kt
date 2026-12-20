@@ -261,6 +261,7 @@ class Media3VideoPlayer(
     internal var liveGuard: LivePlaylistGuard? = null
     private var liveParser: LivePlaylistParser? = null
     internal fun markFailedWindow() { if (startedLive) liveParser?.markFailed() }
+    internal fun stalledPlaylist(durationMs: Long) = startedLive && liveParser?.unchangedFor(durationMs) == true
     private var reserveSource: ReservedLiveSource? = null
     private val startupPolicy = StartupHandshakePolicy()
     private val relayHttpClient by lazy {
@@ -432,8 +433,9 @@ class Media3VideoPlayer(
                     }
                 }
                 val hls = factory.createMediaSource(mediaItem)
-                if (useLiveReserve && liveOffsetTargetMs == null) {
-                    ReservedLiveSource(hls, lowRam).also { reserveSource = it }
+                val resumeAfter = liveGuard?.resumeAfter
+                if ((useLiveReserve || resumeAfter != null) && liveOffsetTargetMs == null) {
+                    ReservedLiveSource(hls, lowRam, resumeAfter).also { reserveSource = it }
                 } else hls
             }
 
