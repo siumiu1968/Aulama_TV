@@ -10,6 +10,19 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun recoveredRelayPreparesInParallelOnlyWhileAutomaticBackupIsStillTrying() {
+        assertTrue(prepareCompetingRelay(relay = true, automatic = true, terminal = false))
+        assertFalse(prepareCompetingRelay(relay = false, automatic = true, terminal = false))
+        assertFalse(prepareCompetingRelay(relay = true, automatic = false, terminal = false))
+        assertFalse(prepareCompetingRelay(relay = true, automatic = true, terminal = true))
+    }
+
+    @Test fun liveReturnPollsQuicklyThenBacksOffWithoutWaitingThirtySeconds() {
+        assertEquals(1_000L, liveReturnDelayMs(0))
+        assertEquals(2_000L, liveReturnDelayMs(30))
+        assertEquals(5_000L, liveReturnDelayMs(100))
+    }
+
     @Test fun aMirrorIsDeferredInEitherDirectionAndNeverDeleted() {
         val routes = listOf(
             ChannelRoute("https://example.test/entry", ChannelQuality.UHD_4K, "4K 主線"),
@@ -33,6 +46,16 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertTrue(bypassStaleFeed("long-rebuffer", true, true, true, false, true))
         assertTrue(bypassStaleFeed("first-frame-timeout", true, true, true, true, false))
         assertFalse(bypassStaleFeed("dropped-frames", true, true, true, true, true))
+    }
+
+    @Test fun coldTuneTriesAnIndependentFeedOnlyWhenVerifiedOrTheManifestDeadlineWasMissed() {
+        val reason = "first-frame-timeout"
+        assertTrue(bypassStaleFeed(reason, true, false, true, false, true))
+        assertTrue(bypassStaleFeed(reason, true, false, true, false, false, missedManifestDeadline = true))
+        assertFalse(bypassStaleFeed(reason, true, false, true, true, false))
+        assertFalse(bypassStaleFeed(reason, true, false, false, true, true, missedManifestDeadline = true))
+        assertFalse(bypassStaleFeed(reason, false, false, true, true, true, missedManifestDeadline = true))
+        assertFalse(bypassStaleFeed("source-error", true, false, true, true, false, missedManifestDeadline = true))
     }
 
     @Test fun legacyInputsRequireAProvenRelayAndNeverAcceptEmbeddedCredentials() {

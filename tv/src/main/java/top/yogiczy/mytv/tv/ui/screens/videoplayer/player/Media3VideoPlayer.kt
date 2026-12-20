@@ -60,6 +60,8 @@ import top.yogiczy.mytv.tv.ui.utils.IptvStabilityProfile
 import top.yogiczy.mytv.tv.ui.utils.media3BufferTuning
 import top.yogiczy.mytv.tv.account.StrictAulamaHttpClient
 import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
+import top.yogiczy.mytv.tv.account.needsNowNewsRefresh
+import top.yogiczy.mytv.tv.account.NowNewsPlaylist
 import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
@@ -108,8 +110,16 @@ internal class VideoOutputWatch {
 
 // The relay cuts 2 s segments but publishes them in batches, sometimes ~12 s apart.
 // Start behind the edge of the existing window. Do not wait for a full window to fill.
-internal fun liveTargetForPlayback(relay: Boolean, explicitOffsetMs: Long?): Long? =
-    explicitOffsetMs ?: if (relay) 14_000L else null
+internal fun liveTargetForPlayback(
+    relay: Boolean, explicitOffsetMs: Long?, nowNewsProxy: Boolean = false,
+): Long? = when {
+    explicitOffsetMs != null -> explicitOffsetMs
+    !relay -> null
+    // Now's proxy preserves the original 10 s segments. A missed refresh can
+    // leave a 20 s gap. Start three published segments back, without waiting.
+    nowNewsProxy -> 30_000L
+    else -> 14_000L
+}
 
 internal fun liveOffsetSeekPositionMs(
     currentPositionMs: Long,
@@ -261,6 +271,7 @@ class Media3VideoPlayer(
     internal var liveGuard: LivePlaylistGuard? = null
     private var liveParser: LivePlaylistParser? = null
     internal fun markFailedWindow() { if (startedLive) liveParser?.markFailed() }
+    internal fun stalledPlaylist(durationMs: Long) = startedLive && liveParser?.unchangedFor(durationMs) == true
     private var reserveSource: ReservedLiveSource? = null
     private val startupPolicy = StartupHandshakePolicy()
     private val relayHttpClient by lazy {
@@ -332,7 +343,10 @@ class Media3VideoPlayer(
             it.isHttps && it.host == "aulama.org" && it.port == 443 &&
                 it.encodedPath == "/hermes-api/iptv/hls"
         } == true
-        val transport = if (isRelay) relayHttpClient else mediaHttpClient
+        val base = if (isRelay) relayHttpClient else mediaHttpClient
+        val transport = if (route.needsNowNewsRefresh) {
+            base.newBuilder().addInterceptor(NowNewsPlaylist(route.url, route.nowNewsRelayId)).build()
+        } else base
         prefetch?.update(emptyList())
         val unmetered = runCatching {
             !(context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
@@ -396,7 +410,7 @@ class Media3VideoPlayer(
         val mediaItem = MediaItem.Builder()
             .setUri(uri)
             .apply {
-                liveTargetForPlayback(route.relayHls, liveOffsetTargetMs)?.let { targetOffsetMs ->
+                liveTargetForPlayback(route.relayHls, liveOffsetTargetMs, route.nowNewsRelayId != null)?.let { targetOffsetMs ->
                     setLiveConfiguration(
                         MediaItem.LiveConfiguration.Builder()
                             .setTargetOffsetMs(targetOffsetMs)
@@ -432,8 +446,9 @@ class Media3VideoPlayer(
                     }
                 }
                 val hls = factory.createMediaSource(mediaItem)
-                if (useLiveReserve && liveOffsetTargetMs == null) {
-                    ReservedLiveSource(hls, lowRam).also { reserveSource = it }
+                val resumeAfter = liveGuard?.resumeAfter
+                if ((useLiveReserve || resumeAfter != null) && liveOffsetTargetMs == null) {
+                    ReservedLiveSource(hls, lowRam, resumeAfter).also { reserveSource = it }
                 } else hls
             }
 

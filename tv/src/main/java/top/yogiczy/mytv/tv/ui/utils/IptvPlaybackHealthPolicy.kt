@@ -18,6 +18,7 @@ internal sealed interface IptvDegradationReason {
 }
 
 internal object IptvPlaybackHealthPolicy {
+    const val liveRecoveryTimeoutMs = 7_000L
     const val firstFrameTimeoutMs = 15_000L
     const val fourKFirstFrameTimeoutMs = 30_000L
     const val relayFirstFrameTimeoutMs = 30_000L
@@ -37,7 +38,9 @@ internal object IptvPlaybackHealthPolicy {
     fun firstFrameTimeoutMsFor(
         quality: ChannelQuality,
         isRelay: Boolean,
+        recoveringLive: Boolean = false,
     ): Long = when {
+        recoveringLive -> liveRecoveryTimeoutMs
         isRelay -> relayFirstFrameTimeoutMs
         quality == ChannelQuality.UHD_4K -> fourKFirstFrameTimeoutMs
         else -> firstFrameTimeoutMs

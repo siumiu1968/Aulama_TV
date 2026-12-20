@@ -191,8 +191,8 @@ internal class AulamaAccountApi(
     ): List<AulamaPlanCandidate> {
         val commonUrl = AULAMA_ACCOUNT_ORIGIN.toHttpUrl().newBuilder()
             .addPathSegments("hermes-auth/iptv/relay/plan")
-            .addQueryParameter("kind", "hls")
-            .addQueryParameter("url", url)
+            .addQueryParameter("kind", if (url == NOW_NEWS_ENTRY) "proxy" else "hls")
+            .addQueryParameter("url", if (url == NOW_NEWS_ENTRY) nowNewsUrl(System.currentTimeMillis()) else url)
             .apply {
                 referrer?.takeIf { it.isNotBlank() }?.let { addQueryParameter("referrer", it) }
                 userAgent?.takeIf { it.isNotBlank() }?.let { addQueryParameter("user_agent", it) }

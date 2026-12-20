@@ -36,6 +36,13 @@ class Media3LiveOffsetPolicyTest {
     }
 
     @Test
+    fun nowProxyUsesThreePublishedSegmentsWithoutOverridingCaptionsOrDirectPlayback() {
+        assertEquals(30_000L, liveTargetForPlayback(true, null, nowNewsProxy = true))
+        assertEquals(8_000L, liveTargetForPlayback(true, 8_000L, nowNewsProxy = true))
+        assertNull(liveTargetForPlayback(false, null, nowNewsProxy = true))
+    }
+
+    @Test
     fun relayCoversBatchedPublicationAndHonoursExplicitOffsets() {
         assertEquals(14_000L, liveTargetForPlayback(true, null))
         assertNull(liveTargetForPlayback(false, null))

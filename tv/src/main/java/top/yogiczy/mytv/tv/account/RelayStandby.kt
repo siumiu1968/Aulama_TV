@@ -121,23 +121,31 @@ internal object RelayStandby {
         candidate: AulamaPlaybackCandidate,
         startup: Boolean,
         stillNeeded: () -> Boolean,
+        nowNews: Boolean = false,
     ): Boolean {
         if (candidate.transport != AulamaPlaybackTransport.RELAY ||
             !candidate.url.startsWith("https://") || !AulamaSyncProtocol.isSafePlanUrl(candidate.url)
         ) return false
         return withTimeoutOrNull(11_000L) {
-            confirm(startup, stillNeeded) {
-                val auth = AulamaPlaybackAuthorization.headersFor(candidate.url)
-                if (candidate.authorization == AulamaCandidateAuthorization.BEARER && auth.isEmpty()) {
-                    return@confirm null
-                }
-                val request = Request.Builder().url(candidate.url).apply {
-                    auth.forEach { (key, value) -> header(key, value) }
-                    header("Cache-Control", "no-cache")
-                }.build()
-                fetch(request) { response -> window(response.body!!.source().readUtf8()) }
-            }
+            val probe = if (nowNews) NowNewsRelayProbe(candidate.id) else null
+            confirm(startup, stillNeeded) { readWindow(candidate, probe) }
         } ?: false
+    }
+
+    internal suspend fun readWindow(
+        original: AulamaPlaybackCandidate, probe: NowNewsRelayProbe? = null,
+    ): Window? {
+        val candidate = if (probe == null) original else probe.current() ?: return null
+        if (candidate.transport != AulamaPlaybackTransport.RELAY ||
+            !candidate.url.startsWith("https://") || !AulamaSyncProtocol.isSafePlanUrl(candidate.url)
+        ) return null
+        val auth = AulamaPlaybackAuthorization.headersFor(candidate.url)
+        if (candidate.authorization == AulamaCandidateAuthorization.BEARER && auth.isEmpty()) return null
+        val request = Request.Builder().url(candidate.url).apply {
+            auth.forEach { (key, value) -> header(key, value) }
+            header("Cache-Control", "no-cache")
+        }.build()
+        return fetch(request) { response -> window(response.body!!.source().readUtf8()) }
     }
 
     // Only a first-party, authenticated HLS manifest is eligible. The strict

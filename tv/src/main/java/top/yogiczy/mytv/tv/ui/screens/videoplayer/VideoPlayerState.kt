@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
+import top.yogiczy.mytv.tv.account.needsNowNewsRefresh
 import top.yogiczy.mytv.tv.ui.material.Snackbar
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJKVideoPlayer
 import top.yogiczy.mytv.tv.ui.utils.LiveSupplyMeter
@@ -81,7 +82,10 @@ internal fun selectPlaybackModeForRoute(
     configuredType: Configs.VideoPlayerType,
     requiresTvbHlsSession: Boolean,
     sdkInt: Int,
+    needsNowNewsRefresh: Boolean = false,
 ): IptvPlaybackMode = when {
+    // Only Media3 renews this playlist. IJK would reload the same frozen URL.
+    needsNowNewsRefresh -> IptvPlaybackMode.MEDIA3
     quality == ChannelQuality.UHD_4K && preferredMode == IptvPlaybackMode.IJK ->
         IptvPlaybackMode.IJK
 
@@ -110,7 +114,11 @@ internal fun playbackModeFallbackCandidates(
     quality: ChannelQuality,
     currentMode: IptvPlaybackMode,
     sdkInt: Int = Build.VERSION.SDK_INT,
-): List<IptvPlaybackMode> = if (quality == ChannelQuality.UHD_4K) {
+    needsNowNewsRefresh: Boolean = false,
+): List<IptvPlaybackMode> = if (needsNowNewsRefresh) {
+    // Let the route controller try another transport instead of replaying old media.
+    emptyList()
+} else if (quality == ChannelQuality.UHD_4K) {
     when (currentMode) {
         IptvPlaybackMode.MEDIA3 -> listOf(IptvPlaybackMode.IJK)
         IptvPlaybackMode.IJK -> if (sdkInt > Build.VERSION_CODES.M) {
@@ -158,7 +166,14 @@ internal fun shouldTryFirstFrameDecoderFallback(
     quality: ChannelQuality?,
     videoWidth: Int,
     videoHeight: Int,
-): Boolean = quality == ChannelQuality.UHD_4K || (videoWidth > 0 && videoHeight > 0)
+    recoveringLive: Boolean = false,
+): Boolean = (quality == ChannelQuality.UHD_4K && !recoveringLive) || (videoWidth > 0 && videoHeight > 0)
+
+// Three audio starvation episodes on an already playing stream can be a
+// delivery fault. Use an eligible automatic backup before retrying the same
+// URL with a different decoder. Keep decoder recovery for pinned routes.
+internal fun preferStallTransport(reason: String, available: () -> Boolean): Boolean =
+    (reason == "audio-underrun" || reason == "long-rebuffer") && available()
 
 internal fun shouldTryPlaybackModeFallbackForDegradation(reason: String): Boolean = reason !in setOf(
     "playlist-stuck",
@@ -267,6 +282,8 @@ class VideoPlayerState(
     private var playbackHealthWindow: IptvPlaybackHealthWindow =
         IptvPlaybackHealthPolicy.start(0L)
     private var relayCheckpoint = RelayCheckpoint.SKIP
+    internal var missedRelayManifestDeadline = false
+        private set
     private var currentFirstFrameTimeoutMs = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
     private var degradedReported = false
     internal var hasReadyStallBackup: () -> Boolean = { false }
@@ -292,6 +309,8 @@ class VideoPlayerState(
     private var pausedByUser = false
     private var terminalRetryAction: (() -> Unit)? = null
     private var continuousHealthStartMs = 0L
+    internal val canResumeLive: Boolean
+        get() = appInForeground && !pausedByUser
     val isPlaybackForeground: Boolean
         get() = appInForeground
     /** 顯示模式 */
@@ -651,9 +670,14 @@ class VideoPlayerState(
         // Telemetry must be captured before an engine fallback consumes the event. It lets the
         // next attempt of the same route + decoder choose the stable buffer profile.
         onPlaybackIssueObservedListeners.forEach { it(reason) }
+        // Reopening an unchanged playlist with another decoder just replays
+        // the old window. Keep decoder fallback for an advancing source.
+        val stalledPlaylist = reason == "long-rebuffer" && (instance as? Media3VideoPlayer)
+            ?.stalledPlaylist(IptvPlaybackHealthPolicy.longRebufferTimeoutMs) == true
         if (
-            allowPlaybackModeFallback &&
+            allowPlaybackModeFallback && !stalledPlaylist &&
             attemptedPlaybackModes.size == 1 &&
+            !preferStallTransport(reason, hasReadyStallBackup) &&
             tryPlaybackModeFallback()
         ) return
         if (reason == "playlist-stuck" || reason == "long-rebuffer") {
@@ -676,11 +700,12 @@ class VideoPlayerState(
             allowPlaybackModeFallback = when (reason) {
                 IptvDegradationReason.FirstFrameTimeout -> shouldTryFirstFrameDecoderFallback(
                     currentRoute?.quality, metadata.videoWidth, metadata.videoHeight,
+                    recoveringLive = currentFirstFrameTimeoutMs == IptvPlaybackHealthPolicy.liveRecoveryTimeoutMs,
                 )
                 // Before 12 s only a progressing standby may interrupt playback.
                 // At the deadline the decoder already proved it can render this
                 // stream. Avoid another full player timeout on the same dry URL.
-                IptvDegradationReason.LongRebuffer -> !hasReadyStallBackup()
+                IptvDegradationReason.LongRebuffer -> true
                 else -> currentRoute?.quality == ChannelQuality.UHD_4K
             },
         )
@@ -718,6 +743,7 @@ class VideoPlayerState(
     }
 
     private fun resetPlaybackHealthWindow() {
+        missedRelayManifestDeadline = false
         firstFrameHealthJob?.cancel()
         ratioHealthJob?.cancel()
         val generation = playbackGeneration
@@ -739,6 +765,9 @@ class VideoPlayerState(
                             isBuffering, isPlaying, width, height, backup,
                         )
                     ) {
+                        // A ready regional standby may interrupt earlier. Only this actual
+                        // deadline proves that the manifest never arrived.
+                        missedRelayManifestDeadline = (instance as? Media3VideoPlayer)?.receivedRelayPlaylist == false
                         reportPlaybackDegraded("first-frame-timeout")
                         return@launch
                     }
@@ -804,7 +833,9 @@ class VideoPlayerState(
 
     private fun tryPlaybackModeFallback(): Boolean {
         val route = currentRoute ?: return false
-        val candidates = playbackModeFallbackCandidates(route.quality, playbackMode)
+        val candidates = playbackModeFallbackCandidates(
+            route.quality, playbackMode, needsNowNewsRefresh = route.needsNowNewsRefresh,
+        )
         val preferSoftware = Configs.videoPlayerForceSoftDecode
         val nextMode = candidates.asSequence()
             .map { effectivePlaybackMode(it, route.quality, preferSoftware) }
@@ -868,6 +899,7 @@ class VideoPlayerState(
         preferredMode = preferredMode,
         configuredType = configuredType,
         requiresTvbHlsSession = Media3VideoPlayer.requiresTvbHlsSession(route),
+        needsNowNewsRefresh = route.needsNowNewsRefresh,
         sdkInt = Build.VERSION.SDK_INT,
     )
 

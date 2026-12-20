@@ -9,6 +9,21 @@ import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackMode
 
 class VideoPlayerFallbackPolicyTest {
+    @Test fun nowRefreshSurvivesLearnedSoftwareModeAndSkipsIncompatibleFallbacks() {
+        for (mode in IptvPlaybackMode.entries) {
+            assertEquals(IptvPlaybackMode.MEDIA3, selectPlaybackModeForRoute(
+                ChannelQuality.FULL_HD, mode, Configs.VideoPlayerType.IJK,
+                requiresTvbHlsSession = false, sdkInt = 34, needsNowNewsRefresh = true,
+            ))
+        }
+        assertTrue(playbackModeFallbackCandidates(
+            ChannelQuality.FULL_HD, IptvPlaybackMode.MEDIA3, 34, needsNowNewsRefresh = true,
+        ).isEmpty())
+        assertTrue(IptvPlaybackMode.IJK in playbackModeFallbackCandidates(
+            ChannelQuality.FULL_HD, IptvPlaybackMode.MEDIA3, 34,
+        ))
+    }
+
     @Test fun firstTuneKeepsDecoderGraceUnlessTheRelayNeverReturnedAPlaylist() {
         assertTrue(RelayCheckpoint.INITIAL.applies(false))
         assertFalse(RelayCheckpoint.INITIAL.applies(true))
@@ -53,6 +68,8 @@ class VideoPlayerFallbackPolicyTest {
         assertFalse(shouldTryFirstFrameDecoderFallback(ChannelQuality.FULL_HD, 0, 0))
         assertTrue(shouldTryFirstFrameDecoderFallback(ChannelQuality.FULL_HD, 1920, 1080))
         assertTrue(shouldTryFirstFrameDecoderFallback(ChannelQuality.UHD_4K, 0, 0))
+        assertFalse(shouldTryFirstFrameDecoderFallback(ChannelQuality.UHD_4K, 0, 0, recoveringLive = true))
+        assertTrue(shouldTryFirstFrameDecoderFallback(ChannelQuality.UHD_4K, 3840, 2160, recoveringLive = true))
     }
 
     @Test
@@ -174,6 +191,18 @@ class VideoPlayerFallbackPolicyTest {
             listOf(IptvPlaybackMode.MEDIA3, IptvPlaybackMode.IJK_SOFTWARE),
             playbackModeFallbackCandidates(ChannelQuality.FULL_HD, IptvPlaybackMode.IJK),
         )
+    }
+
+    @Test
+    fun `starvation prefers a backup without suppressing decoder recovery on other faults`() {
+        for (reason in listOf("audio-underrun", "long-rebuffer")) {
+            assertTrue(preferStallTransport(reason) { true })
+            assertFalse(preferStallTransport(reason) { false })
+            assertTrue(shouldTryPlaybackModeFallbackForDegradation(reason))
+        }
+        for (reason in listOf("ijk-decode-stalled", "video-output-stalled", "first-frame-timeout")) {
+            assertFalse(preferStallTransport(reason) { error("No route lookup for decoder faults") })
+        }
     }
 
     @Test

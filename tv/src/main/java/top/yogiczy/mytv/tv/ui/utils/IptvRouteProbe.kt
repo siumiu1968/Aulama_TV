@@ -1,6 +1,8 @@
 package top.yogiczy.mytv.tv.ui.utils
 
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
+import top.yogiczy.mytv.tv.account.NOW_NEWS_ENTRY
+import top.yogiczy.mytv.tv.account.NowNewsPlaylist
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,6 +19,10 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveEdge
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.liveEdge
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 import top.yogiczy.mytv.core.data.network.OkHttp
 import top.yogiczy.mytv.core.data.network.await
@@ -108,6 +114,31 @@ internal object IptvRouteProbe {
         return IptvRouteProbeResult(index, status, elapsedMs)
     }
 
+    // Recheck only a previously playing direct HLS source. Do not download
+    // a media segment or feed this result into the route scoring system.
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal suspend fun liveEdgeFor(route: ChannelRoute): LiveEdge? = withContext(Dispatchers.IO) {
+        val client = baseClient.newBuilder().cookieJar(InMemoryProbeCookieJar())
+            .retryOnConnectionFailure(true).build()
+        var url = route.url
+        repeat(2) {
+            currentCoroutineContext().ensureActive()
+            val response = fetch(client, url, route, PLAYLIST_READ_LIMIT, ranged = false)
+                as? FetchResult.Success ?: return@withContext null
+            val text = response.bytes.toString(Charsets.UTF_8)
+            if (!text.startsWith("#EXTM3U")) return@withContext null
+            val target = hlsProbeTarget(text) ?: return@withContext null
+            if (!target.isPlaylist) {
+                val list = runCatching {
+                    HlsPlaylistParser().parse(android.net.Uri.parse(response.finalUrl), response.bytes.inputStream())
+                }.getOrNull()
+                return@withContext (list as? HlsMediaPlaylist)?.liveEdge()
+            }
+            url = resolveProbeUrl(response.finalUrl, target.value) ?: return@withContext null
+        }
+        null
+    }
+
     private suspend fun probeHttpRoute(
         route: ChannelRoute,
         routeClient: OkHttpClient,
@@ -177,7 +208,11 @@ internal object IptvRouteProbe {
                 .build()
         }.getOrElse { return FetchResult.DefinitiveFailure }
 
-        val call = client.newCall(request)
+        // Preflight and recovery must inspect the same live window as playback.
+        val transport = if (url == NOW_NEWS_ENTRY && route.url == NOW_NEWS_ENTRY) {
+            client.newBuilder().addInterceptor(NowNewsPlaylist(url, null)).build()
+        } else client
+        val call = transport.newCall(request)
         synchronized(activeCalls) { activeCalls.getOrPut(route.url) { mutableSetOf() }.add(call) }
         val result = try {
             runCatching {
