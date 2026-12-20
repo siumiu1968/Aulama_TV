@@ -119,6 +119,8 @@ internal fun requiresImmediatePlaybackRecovery(reason: String): Boolean = when (
     IptvPlaybackHealthPolicy.reasonCode(IptvDegradationReason.FirstFrameTimeout),
     IptvPlaybackHealthPolicy.reasonCode(IptvDegradationReason.LongRebuffer),
     "audio-underrun",
+    "playlist-stuck",
+    "live-ended",
     "ijk-playback-stalled",
     "video-output-stalled",
     "ijk-decode-stalled" -> true
@@ -129,7 +131,8 @@ internal fun shouldReloadCurrentCandidate(
     reason: String,
     alternateModeTried: Boolean = false,
 ): Boolean =
-    (!alternateModeTried || reason == "video-output-stalled") && requiresImmediatePlaybackRecovery(reason) &&
+    !alternateModeTried && requiresImmediatePlaybackRecovery(reason) &&
+        reason != "live-ended" && reason != "playlist-stuck" &&
         reason != IptvPlaybackHealthPolicy.reasonCode(IptvDegradationReason.FirstFrameTimeout)
 
 internal fun canStartRouteRevisit(currentPass: Int, routeCount: Int): Boolean =
@@ -507,7 +510,7 @@ class MainContentState(
                     failedRoute.url, selectionTransportIds(), IptvRouteHealthStore.snapshot(),
                     activeNetworkScope, System.currentTimeMillis(),
                 )
-            if (playNextRoute(forceSwitch = mustRecover, preferNewSource = changeSource)) {
+            if (playNextRoute(forceSwitch = mustRecover, preferNewSource = changeSource || reason == "live-ended")) {
                 val nextRoute = currentRouteOrNull()
                 val target = nextRoute?.quality?.label ?: "後備"
                 Snackbar.show("正在切換至 $target 線路")
@@ -740,18 +743,16 @@ class MainContentState(
 
         if (!recoveryBudget.tryUseCandidateReload(healthKey)) return false
 
-        val channelName = _currentChannel.name
+        val expectedChannel = _currentChannel
         val routeUrl = currentRouteOrNull()?.url ?: return false
         val attemptCursor = transportAttemptCursor
         val expectedRecoveryGeneration = recoveryGeneration
         videoPlayerState.showRetryNotice("播放有波動，原線重試中")
         coroutineScope.launch {
             delay(SAME_CANDIDATE_RELOAD_DELAY_MS)
+            if (!awaitPlaybackForeground(expectedRecoveryGeneration, expectedChannel)) return@launch
             val baseRoute = currentRouteOrNull() ?: return@launch
             val stillCurrentAttempt =
-                recoveryGeneration == expectedRecoveryGeneration &&
-                videoPlayerState.isPlaybackForeground &&
-                _currentChannel.name == channelName &&
                 baseRoute.url == routeUrl &&
                 transportAttemptCursor == attemptCursor &&
                 currentPlaybackHealthKey() == healthKey
@@ -1601,7 +1602,9 @@ class MainContentState(
                     !awaitPlaybackForeground(expectedRecovery, expectedChannel) ||
                     generation != transportResolutionGeneration
                 ) return@launch
-                if (!playNextRoute(forceSwitch = true)) showPlaybackExhausted("relay-unavailable")
+                if (!playNextRoute(forceSwitch = true, preferNewSource = preferNewSource)) {
+                    showPlaybackExhausted("relay-unavailable")
+                }
             }
             return true
         }

@@ -6,14 +6,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveVideoStartTest {
-    @Test fun onlyAnAlreadyPlayingStuckRelayWithAnEligibleBackupSkipsTheLocalSeek() {
+    @Test fun onlyLiveSessionsCanFailOverOnEnd() {
+        assertTrue(isLiveSession(true, "https://example.org/channel.m3u8"))
+        assertFalse(isLiveSession(false, "https://example.org/movie.m3u8"))
+        assertFalse(isLiveSession(true, "https://example.org/channel.m3u8?PLAYSEEK=123"))
+        assertFalse(isLiveSession(true, null))
+    }
+
+    @Test fun onlyAConfirmedStuckLivePlaylistSkipsTheLocalSeek() {
         val gate = LiveVideoStart()
-        assertFalse(gate.switchStuckRelay(true, true) { error("not yet playing") })
+        assertFalse(gate.switchStuckPlaylist(true, true))
         gate.update(rendered = true, playing = true)
-        assertFalse(gate.switchStuckRelay(false, true) { error("direct") })
-        assertFalse(gate.switchStuckRelay(true, false) { error("transient error") })
-        assertFalse(gate.switchStuckRelay(true, true) { false })
-        assertTrue(gate.switchStuckRelay(true, true) { true })
+        assertFalse(gate.switchStuckPlaylist(false, true))
+        assertFalse(gate.switchStuckPlaylist(true, false))
+        assertTrue(gate.switchStuckPlaylist(true, true))
     }
 
     @Test fun oneBurstOfAudioCallbacksDoesNotReplaceAPlayingStream() {

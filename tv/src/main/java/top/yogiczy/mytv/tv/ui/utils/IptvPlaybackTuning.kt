@@ -22,14 +22,10 @@ internal data class IjkBufferTuning(
 internal const val BUFFER_ISSUE_PROFILE_EXPIRY_MS = 30 * 60 * 1000L
 internal const val BUFFER_ISSUE_RECOVERY_WATCH_MS = 2 * 60 * 1000L
 
-// Let a healthy relay start within one HLS segment. Keep the larger recovery
-// gate after a stall, as well as the full steady-state and rebuffer targets.
-internal fun media3BufferTuning(
-    profile: IptvStabilityProfile,
-    relayHls: Boolean = false,
-): Media3BufferTuning = when (profile) {
-    IptvStabilityProfile.FAST_START -> Media3BufferTuning(8_000, 35_000, if (relayHls) 750 else 1_200, 3_000)
-    IptvStabilityProfile.STABLE_LIVE -> Media3BufferTuning(12_000, 45_000, if (relayHls) 1_500 else 2_500, 6_000)
+// A quick relay manifest does not guarantee the next segment will arrive in time.
+internal fun media3BufferTuning(profile: IptvStabilityProfile): Media3BufferTuning = when (profile) {
+    IptvStabilityProfile.FAST_START -> Media3BufferTuning(8_000, 35_000, 1_200, 3_000)
+    IptvStabilityProfile.STABLE_LIVE -> Media3BufferTuning(12_000, 45_000, 2_500, 6_000)
 }
 
 internal fun ijkBufferTuning(profile: IptvStabilityProfile): IjkBufferTuning = when (profile) {
@@ -38,6 +34,7 @@ internal fun ijkBufferTuning(profile: IptvStabilityProfile): IjkBufferTuning = w
 }
 
 internal fun isBufferingIssue(reason: String): Boolean = reason == "long-rebuffer" ||
+    reason == "playlist-stuck" ||
     reason == "stall-threshold" ||
     reason == "recovered-rebuffer" ||
     reason == "audio-underrun" ||
@@ -64,4 +61,9 @@ internal fun profileAfterPlaybackModeFallback(
     profile: IptvStabilityProfile,
     previousMode: IptvPlaybackMode,
     nextMode: IptvPlaybackMode,
-): IptvStabilityProfile = if (previousMode == nextMode) profile else IptvStabilityProfile.FAST_START
+    interrupted: Boolean = false,
+): IptvStabilityProfile = when {
+    interrupted -> IptvStabilityProfile.STABLE_LIVE
+    previousMode == nextMode -> profile
+    else -> IptvStabilityProfile.FAST_START
+}

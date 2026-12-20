@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
+import top.yogiczy.mytv.tv.ui.material.Snackbar
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJKVideoPlayer
 import top.yogiczy.mytv.tv.ui.utils.LiveSupplyMeter
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_AUDIO_ONLY_STARTUP
@@ -141,8 +142,8 @@ internal fun shouldTryFirstFrameDecoderFallback(
 ): Boolean = quality == ChannelQuality.UHD_4K || (videoWidth > 0 && videoHeight > 0)
 
 internal fun shouldTryPlaybackModeFallbackForDegradation(reason: String): Boolean = reason !in setOf(
-    "long-rebuffer",
-    "video-output-stalled",
+    "playlist-stuck",
+    "live-ended",
     "ijk-slow-rendering",
     "ijk-av-sync-drift",
     "slow-rendering",
@@ -261,6 +262,7 @@ class VideoPlayerState(
         (instance as? Media3VideoPlayer)?.resetDrain()?.let { onRelayDrain(it, 0L) }
     }
     private var appInForeground by mutableStateOf(false)
+    private var pausedByUser = false
     private var terminalRetryAction: (() -> Unit)? = null
     private var continuousHealthStartMs = 0L
     val isPlaybackForeground: Boolean
@@ -350,6 +352,7 @@ class VideoPlayerState(
             fourKFallbackRouteUrl = route.url
         }
         attemptedPlaybackModes.clear()
+        pausedByUser = false
         playbackGeneration += 1
         currentFirstFrameTimeoutMs = firstFrameTimeoutMs.coerceAtLeast(1_000L)
         resetPlaybackHealthWindow(boundRelayRetry)
@@ -373,13 +376,20 @@ class VideoPlayerState(
     }
 
     fun play() {
-        if (appInForeground && !hasTerminalRetry) instance?.play()
+        pausedByUser = false
+        if (appInForeground && !hasTerminalRetry) {
+            instance?.setPlaybackAllowed(true)
+            instance?.play()
+            if (isBuffering && hasRenderedFirstFrame) scheduleLongRebufferEvaluation()
+        }
     }
 
     fun pause() {
+        pausedByUser = true
         clearDrain()
         standbyJob?.cancel()
-        instance?.pause()
+        bufferingHealthJob?.cancel()
+        instance?.setPlaybackAllowed(false)
     }
 
     fun setAppForeground(foreground: Boolean) {
@@ -388,8 +398,8 @@ class VideoPlayerState(
             standbyJob?.cancel()
         }
         appInForeground = foreground
-        instance?.setPlaybackAllowed(foreground)
-        if (foreground && currentRoute != null && !hasTerminalRetry) {
+        instance?.setPlaybackAllowed(foreground && !pausedByUser)
+        if (foreground && !pausedByUser && currentRoute != null && !hasTerminalRetry) {
             instance?.play()
             if (isBuffering && hasRenderedFirstFrame) scheduleLongRebufferEvaluation()
         } else {
@@ -617,13 +627,15 @@ class VideoPlayerState(
     }
 
     private fun reportHealthDegradation(reason: IptvDegradationReason) {
+        if (hasRenderedFirstFrame && (pausedByUser || !appInForeground)) return
         reportPlaybackDegraded(
             reason = IptvPlaybackHealthPolicy.reasonCode(reason),
             allowPlaybackModeFallback = when (reason) {
                 IptvDegradationReason.FirstFrameTimeout -> shouldTryFirstFrameDecoderFallback(
                     currentRoute?.quality, metadata.videoWidth, metadata.videoHeight,
                 )
-                IptvDegradationReason.LongRebuffer -> !hasReadyStallBackup()
+                // Only a standby verified by watchStandby can preempt a decoder retry.
+                IptvDegradationReason.LongRebuffer -> true
                 else -> currentRoute?.quality == ChannelQuality.UHD_4K
             },
         )
@@ -709,7 +721,7 @@ class VideoPlayerState(
 
     private fun scheduleLongRebufferEvaluation() {
         bufferingHealthJob?.cancel()
-        if (!appInForeground || !isBuffering || !hasRenderedFirstFrame || degradedReported) return
+        if (pausedByUser || !appInForeground || !isBuffering || !hasRenderedFirstFrame || degradedReported) return
 
         val generation = playbackGeneration
         bufferingHealthJob = coroutineScope.launch {
@@ -739,6 +751,7 @@ class VideoPlayerState(
             .map { effectivePlaybackMode(it, route.quality, preferSoftware) }
             .firstOrNull { it !in attemptedPlaybackModes } ?: return false
         val previousMode = playbackMode
+        val interrupted = hasRenderedFirstFrame
         attemptedPlaybackModes += nextMode
         if (route.quality == ChannelQuality.UHD_4K && nextMode == IptvPlaybackMode.IJK) {
             // Media3 failed on this exact 4K route. Use the standard IJK path once before
@@ -758,6 +771,7 @@ class VideoPlayerState(
         isBuffering = true
         continuousHealthStartMs = 0L
         error = null
+        isPlaying = false
         retryMessage = if (nextMode == IptvPlaybackMode.IJK_SOFTWARE) {
             "正在啟用兼容解碼"
         } else {
@@ -770,10 +784,14 @@ class VideoPlayerState(
                 currentRoute?.url == route.url &&
                 playbackMode == previousMode
             ) {
+                if (interrupted && appInForeground) {
+                    Snackbar.show(retryMessage ?: "正在調整播放方式", showLeadingIcon = false)
+                }
                 activeStabilityProfile = profileAfterPlaybackModeFallback(
                     activeStabilityProfile,
                     previousMode,
                     nextMode,
+                    interrupted,
                 )
                 prepareWithMode(route, nextMode)
             }
@@ -815,9 +833,9 @@ class VideoPlayerState(
             forceSoftwareDecode = true,
             stabilityProfile = stabilityProfile,
         )
-        IptvPlaybackMode.MEDIA3 -> Media3VideoPlayer(context, coroutineScope, stabilityProfile, currentRoute?.relayHls == true) {
-            appInForeground && !degradedReported && hasReadyStallBackup()
-        }
+        IptvPlaybackMode.MEDIA3 -> Media3VideoPlayer(
+            context, coroutineScope, stabilityProfile, currentRoute?.relayHls == true,
+        )
     }
 
     private fun prepareWithMode(
@@ -882,7 +900,7 @@ class VideoPlayerState(
         activePlayerType = type
         activeIJKSoftwareDecode = softwareDecode
         activeLeTvVendorPlayer = useLeTvVendorPlayer
-        nextPlayer.setPlaybackAllowed(appInForeground)
+        nextPlayer.setPlaybackAllowed(appInForeground && !pausedByUser)
         nextPlayer.setLiveOffsetTargetMs(liveOffsetTargetMs)
         if (initialized) configureInstance()
     }
@@ -993,7 +1011,7 @@ class VideoPlayerState(
                 currentFirstFrameTimeoutMs,
             )
                 ?.let(::reportHealthDegradation)
-            if (it && hasRenderedFirstFrame && !degradedReported) {
+            if (acceptsSourceCallback() && it && hasRenderedFirstFrame && !degradedReported) {
                 scheduleLongRebufferEvaluation()
             }
         }
@@ -1046,7 +1064,7 @@ class VideoPlayerState(
             if (acceptsSourceCallback()) metadata = it
         }
         source.onInterrupt {
-            if (acceptsSourceCallback()) onInterruptListeners.forEach { it.invoke() }
+            if (appInForeground && acceptsSourceCallback()) onInterruptListeners.forEach { it.invoke() }
         }
         source.onPlaybackDegraded { reason ->
             if (!acceptsSourceCallback()) return@onPlaybackDegraded

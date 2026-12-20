@@ -13,12 +13,15 @@ class IptvPlaybackTuningTest {
     }
 
     @Test
-    fun `relay can start sooner without reducing the steady state or rebuffer reserve`() {
-        for (profile in IptvStabilityProfile.values()) {
-            val normal = media3BufferTuning(profile)
-            val relay = media3BufferTuning(profile, relayHls = true)
-            assertEquals(normal.copy(bufferForPlaybackMs = relay.bufferForPlaybackMs), relay)
-            assertTrue(relay.bufferForPlaybackMs in 750 until normal.bufferForPlaybackMs)
+    fun `switching engines midstream keeps a stability reserve in either direction`() {
+        for (from in IptvPlaybackMode.values()) {
+            for (to in IptvPlaybackMode.values()) {
+                if (from == to) continue
+                assertEquals(
+                    IptvStabilityProfile.STABLE_LIVE,
+                    profileAfterPlaybackModeFallback(IptvStabilityProfile.FAST_START, from, to, interrupted = true),
+                )
+            }
         }
     }
 

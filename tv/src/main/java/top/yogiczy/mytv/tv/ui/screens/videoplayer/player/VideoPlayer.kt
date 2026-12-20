@@ -10,6 +10,9 @@ import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 
 import top.yogiczy.mytv.tv.ui.utils.Configs
 
+internal fun isLiveSession(liveAtStart: Boolean, url: String?): Boolean =
+    liveAtStart && url != null && !url.contains("playseek=", ignoreCase = true)
+
 abstract class VideoPlayer(
     private val coroutineScope: CoroutineScope,
 ) {
@@ -102,7 +105,7 @@ abstract class VideoPlayer(
     }
 
     protected fun triggerError(error: PlaybackException?) {
-        onErrorListeners.forEach { it(error) }
+        onErrorListeners.toList().forEach { it(error) }
 
         if (error != PlaybackException.LOAD_TIMEOUT) {
             loadTimeoutJob?.cancel()
@@ -121,7 +124,7 @@ abstract class VideoPlayer(
     }
 
     protected fun triggerBuffering(buffering: Boolean) {
-        onBufferingListeners.forEach { it(buffering) }
+        onBufferingListeners.toList().forEach { it(buffering) }
     }
 
     protected fun triggerPrepared() {
@@ -148,6 +151,11 @@ abstract class VideoPlayer(
         onMetadataListeners.forEach { it(metadata) }
     }
 
+    protected fun cancelTimelineWatchdog() {
+        interruptJob?.cancel()
+        interruptJob = null
+    }
+
     protected fun triggerCurrentPosition(
         position: Long,
         monitorTimelineStall: Boolean = true,
@@ -156,13 +164,12 @@ abstract class VideoPlayer(
             // IJK live playback has decode/output FPS telemetry. Its HLS timeline can pause
             // or jump even while frames render normally, so the richer health monitor owns
             // stall detection and this position-only watchdog must stay disarmed.
-            interruptJob?.cancel()
-            interruptJob = null
+            cancelTimelineWatchdog()
         } else if (shouldArmTimelineStallWatchdog(monitorTimelineStall, currentPosition, position)) {
             interruptJob?.cancel()
             interruptJob = coroutineScope.launch {
                 delay(Configs.videoPlayerLoadTimeout)
-                onInterruptListeners.forEach { it() }
+                onInterruptListeners.toList().forEach { it() }
             }
         }
         currentPosition = position
@@ -170,7 +177,7 @@ abstract class VideoPlayer(
     }
 
     protected fun triggerPlaybackDegraded(reason: String) {
-        onPlaybackDegradedListeners.forEach { it(reason) }
+        onPlaybackDegradedListeners.toList().forEach { it(reason) }
     }
 
     fun onResolution(listener: (width: Int, height: Int) -> Unit) {

@@ -82,7 +82,16 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertTrue(requiresImmediatePlaybackRecovery("ijk-decode-stalled"))
         assertTrue(requiresImmediatePlaybackRecovery("audio-underrun"))
         assertTrue(requiresImmediatePlaybackRecovery("video-output-stalled"))
-        assertTrue(shouldReloadCurrentCandidate("video-output-stalled", alternateModeTried = true))
+        assertFalse(shouldReloadCurrentCandidate("video-output-stalled", alternateModeTried = true))
+    }
+
+    @Test
+    fun `live completion switches to another source without replaying the last segment`() {
+        assertTrue(requiresImmediatePlaybackRecovery("playlist-stuck"))
+        assertFalse(shouldReloadCurrentCandidate("playlist-stuck"))
+        assertTrue(requiresImmediatePlaybackRecovery("live-ended"))
+        assertFalse(shouldReloadCurrentCandidate("live-ended"))
+        assertFalse(shouldReloadCurrentCandidate("live-ended", alternateModeTried = true))
     }
 
     @Test

@@ -3,6 +3,7 @@ package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.media.MediaFormat
+import android.net.ConnectivityManager
 import android.os.Build
 import android.net.Uri
 import android.view.Display
@@ -14,6 +15,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
@@ -83,15 +85,23 @@ private class StartupHlsPolicy : DefaultLoadErrorHandlingPolicy() {
 // Count only complete playing intervals on a visible, valid video output.
 internal class VideoOutputWatch {
     private var emptyIntervals = 0
+    private var stoppedIntervals = 0
 
-    fun reset() { emptyIntervals = 0 }
+    fun reset() {
+        emptyIntervals = 0
+        stoppedIntervals = 0
+    }
 
     fun stalled(rendered: Int, progressMs: Long, visible: Boolean): Boolean {
-        if (!visible || rendered != 0 || progressMs !in 1_500L..5_000L) {
+        if (!visible || rendered != 0) {
             reset()
             return false
         }
-        return ++emptyIntervals >= 2
+        // READY + playing can also hang with both the clock and output frozen.
+        // Do not combine a timestamp correction with a moving-audio interval.
+        emptyIntervals = if (progressMs in 1_500L..5_000L) emptyIntervals + 1 else 0
+        stoppedIntervals = if (progressMs == 0L) stoppedIntervals + 1 else 0
+        return emptyIntervals >= 2 || stoppedIntervals >= 2
     }
 }
 
@@ -152,10 +162,9 @@ internal class LiveVideoStart {
         return true
     }
 
-    // A stuck playlist has already exhausted the relay grace period. Seeking
-    // its default position would replay the old tail before trying a backup.
-    fun switchStuckRelay(relay: Boolean, stuck: Boolean, backup: () -> Boolean): Boolean =
-        started && relay && stuck && backup()
+    // A confirmed frozen playlist has already exhausted its grace period.
+    // Never seek back through its old tail while waiting for a fresh probe.
+    fun switchStuckPlaylist(live: Boolean, stuck: Boolean): Boolean = started && live && stuck
 
     fun update(rendered: Boolean, playing: Boolean): Boolean {
         picture = picture || rendered
@@ -171,7 +180,6 @@ class Media3VideoPlayer(
     private val coroutineScope: CoroutineScope,
     private val stabilityProfile: IptvStabilityProfile = IptvStabilityProfile.FAST_START,
     private val relayHls: Boolean = false,
-    private val hasReadyStallBackup: () -> Boolean = { false },
 ) : VideoPlayer(coroutineScope) {
     private val log = Logger.create(javaClass.simpleName)
     private var liveOffsetTargetMs: Long? = null
@@ -255,9 +263,33 @@ class Media3VideoPlayer(
             .writeTimeout(Configs.videoPlayerLoadTimeout, TimeUnit.MILLISECONDS)
             .build()
 
-    private val liveBuffer = LiveBuffer(
+    private val lowRam =
         (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
-    )
+    private val liveBuffer = LiveBuffer(lowRam)
+    private var prefetch: LiveSegmentPrefetch? = null
+
+    private fun refreshPrefetch() {
+        val queue = prefetch ?: return
+        val list = (videoPlayer.currentManifest as? HlsManifest)?.mediaPlaylist
+        if (liveBuffer.reserveMs == 0 || !adaptiveLive() || list == null || list.hasEndTag ||
+            list.segments.size !in 2..120 || videoPlayer.totalBufferedDuration > 12_000
+        ) {
+            queue.update(emptyList())
+            return
+        }
+        val base = list.baseUri?.toHttpUrlOrNull() ?: return queue.update(emptyList())
+        // Never predict URLs or cross discontinuities, byte ranges, keys or initialization maps.
+        val segments = list.segments.mapIndexedNotNull { index, item ->
+            if (item.hasGapTag || item.byteRangeLength != C.LENGTH_UNSET.toLong() ||
+                item.fullSegmentEncryptionKeyUri != null || item.drmInitData != null ||
+                item.initializationSegment != null || item.relativeDiscontinuitySequence != 0 ||
+                item.parts.isNotEmpty()
+            ) return@mapIndexedNotNull null
+            val url = base.resolve(item.url) ?: return@mapIndexedNotNull null
+            LiveSegmentPrefetch.Segment(list.mediaSequence + index, url)
+        }
+        queue.update(segments)
+    }
 
     private fun adaptiveLive() = liveStart.started && liveOffsetTargetMs == null &&
         videoPlayer.playWhenReady && videoPlayer.isCurrentMediaItemLive && !videoPlayer.isPlayingAd &&
@@ -275,7 +307,7 @@ class Media3VideoPlayer(
                 else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
             )
 
-        val bufferTuning = media3BufferTuning(stabilityProfile, relayHls)
+        val bufferTuning = media3BufferTuning(stabilityProfile)
         ExoPlayer
             .Builder(context)
             .setRenderersFactory(renderersFactory)
@@ -289,7 +321,13 @@ class Media3VideoPlayer(
             it.isHttps && it.host == "aulama.org" && it.port == 443 &&
                 it.encodedPath == "/hermes-api/iptv/hls"
         } == true
-        val client = if (isRelay) relayHttpClient else mediaHttpClient
+        val transport = if (isRelay) relayHttpClient else mediaHttpClient
+        prefetch?.update(emptyList())
+        val unmetered = runCatching {
+            !(context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+        }.getOrDefault(false)
+        prefetch = if (!lowRam && unmetered) LiveSegmentPrefetch(transport) else null
+        val client = prefetch?.let { transport.newBuilder().eventListener(it).addInterceptor(it).build() } ?: transport
         return DefaultDataSource.Factory(
             context,
             OkHttpDataSource.Factory(client).apply {
@@ -418,10 +456,12 @@ class Media3VideoPlayer(
     }
 
     private var liveStart = LiveVideoStart()
+    private var startedLive = false
 
     private fun prepareInternal(route: ChannelRoute, contentType: Int? = null) {
         liveBuffer.reset()
         liveStart = LiveVideoStart()
+        startedLive = false
         playbackHealthJob?.cancel()
         playbackHealthReported = false
         recentAudioUnderruns.clear()
@@ -463,13 +503,12 @@ class Media3VideoPlayer(
         override fun onPlayerError(ex: androidx.media3.common.PlaybackException) {
             log.e("onPlayerError", ex)
 
-            if (liveStart.switchStuckRelay(
-                    relay = currentRoute?.relayHls == true,
+            if (liveStart.switchStuckPlaylist(
+                    live = startedLive && canStartPlayback && videoPlayer.playWhenReady,
                     stuck = ex.cause is HlsPlaylistTracker.PlaylistStuckException,
-                    backup = hasReadyStallBackup,
                 )
             ) {
-                triggerPlaybackDegraded("long-rebuffer")
+                triggerPlaybackDegraded("playlist-stuck")
                 return
             }
             when (ex.errorCode) {
@@ -515,7 +554,20 @@ class Media3VideoPlayer(
             }
         }
 
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            refreshPrefetch()
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+                updatePositionJob?.cancel()
+                cancelTimelineWatchdog()
+                prefetch?.update(emptyList())
+                if (startedLive && canStartPlayback && videoPlayer.playWhenReady) {
+                    triggerPlaybackDegraded("live-ended")
+                    return
+                }
+            }
             if (playbackState == Player.STATE_BUFFERING) {
                 if (adaptiveLive()) liveBuffer.rebuffer()
                 triggerBuffering(true)
@@ -542,7 +594,10 @@ class Media3VideoPlayer(
                         val livePosition =
                             System.currentTimeMillis() - videoPlayer.currentLiveOffset
 
-                        triggerCurrentPosition(if (livePosition > 0) livePosition else videoPlayer.currentPosition)
+                        triggerCurrentPosition(
+                            if (livePosition > 0) livePosition else videoPlayer.currentPosition,
+                            monitorTimelineStall = canStartPlayback && videoPlayer.playWhenReady,
+                        )
                         delay(1000)
                     }
                 }
@@ -566,6 +621,7 @@ class Media3VideoPlayer(
             reason: Int,
         ) {
             liveBuffer.reset()
+            prefetch?.update(emptyList())
             onSupplyDiscontinuity()
         }
 
@@ -576,6 +632,11 @@ class Media3VideoPlayer(
 
         private fun checkStart(rendered: Boolean) {
             if (liveStart.update(rendered, videoPlayer.isPlaying)) {
+                // ENDLIST can turn a live timeline into a static one at completion.
+                startedLive = isLiveSession(
+                    videoPlayer.isCurrentMediaItemLive && videoPlayer.isCurrentMediaItemDynamic,
+                    currentRoute?.url,
+                )
                 triggerFirstFrame()
                 startPlaybackHealthMonitor()
             }
@@ -665,6 +726,7 @@ class Media3VideoPlayer(
                 eventTime.timeline == videoPlayer.currentTimeline && adaptiveLive()
             ) {
                 liveBuffer.segment(mediaLoadData.mediaEndTimeMs - mediaLoadData.mediaStartTimeMs, loadEventInfo.loadDurationMs)
+                refreshPrefetch()
             }
             if (!relayHls || (receivedRelayPlaylist && !firstSegment)) return
             if (mediaLoadData.dataType == C.DATA_TYPE_MANIFEST && !receivedRelayPlaylist) {
@@ -761,6 +823,7 @@ class Media3VideoPlayer(
     }
 
     override fun release() {
+        prefetch?.update(emptyList())
         playbackHealthJob?.cancel()
         updatePositionJob?.cancel()
         videoPlayer.removeListener(playerListener)
@@ -781,6 +844,8 @@ class Media3VideoPlayer(
     }
 
     override fun pause() {
+        cancelTimelineWatchdog()
+        prefetch?.update(emptyList())
         videoPlayer.pause()
     }
 
@@ -834,6 +899,7 @@ class Media3VideoPlayer(
     }
 
     override fun stop() {
+        prefetch?.update(emptyList())
         playbackHealthJob?.cancel()
         recoverableErrorRetries = 0
         videoPlayer.stop()

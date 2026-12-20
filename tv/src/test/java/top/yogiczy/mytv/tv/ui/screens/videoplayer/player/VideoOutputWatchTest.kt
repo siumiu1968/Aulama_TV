@@ -11,6 +11,16 @@ class VideoOutputWatchTest {
         assertTrue(watch.stalled(0, 3000, true))
     }
 
+    @Test fun playingButBothPictureAndClockStop() {
+        val watch = VideoOutputWatch()
+        assertFalse(watch.stalled(0, 0L, true))
+        assertTrue(watch.stalled(0, 0L, true))
+        watch.reset()
+        assertFalse(watch.stalled(0, 0L, true))
+        assertFalse(watch.stalled(0, 0L, false))
+        assertFalse(watch.stalled(0, 0L, true))
+    }
+
     @Test fun frameOutputHiddenViewSeekOrPauseBreakTheSequence() {
         val watch = VideoOutputWatch()
         for (sample in listOf(Triple(1, 3000L, true), Triple(0, 3000L, false),

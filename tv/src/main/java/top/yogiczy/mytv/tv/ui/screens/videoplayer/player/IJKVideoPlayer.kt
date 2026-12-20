@@ -275,6 +275,8 @@ class IJKVideoPlayer(
     
     private var updatePositionJob: Job? = null
     private var playbackHealthJob: Job? = null
+    private var startedLive = false
+    private var playRequested = false
     private var retryJob: Job? = null
     private var playbackAttemptGeneration = 0L
     private var playbackHealthReported = false
@@ -338,7 +340,7 @@ class IJKVideoPlayer(
             var hasObservedDecodeFps = false
             while (!playbackHealthReported) {
                 delay(3_000L)
-                if (!canStartPlayback) {
+                if (!canStartPlayback || !playRequested) {
                     badSamples = 0
                     previousIssue = null
                     previousPosition = ijkPlayer.currentPosition
@@ -408,6 +410,11 @@ class IJKVideoPlayer(
         }
 
         override fun onPrepared(mp: IMediaPlayer?) {
+            val source = currentRoute
+            startedLive = source != null && isLiveSession(
+                ijkPlayer.duration <= 0 && (source.relayHls || isLikelyHlsStreamUrl(source.url)),
+                source.url,
+            )
             val mediaInfo = runCatching { ijkPlayer.mediaInfo }.getOrNull()
             val audioStream = mediaInfo?.mMeta?.mAudioStream
             if (audioStream != null && mediaInfo.mAudioDecoder.isNullOrBlank()) {
@@ -505,6 +512,10 @@ class IJKVideoPlayer(
         
         override fun onCompletion(mp: IMediaPlayer?) {
             triggerIsPlayingChanged(false)
+            if (startedLive && canStartPlayback && playRequested) {
+                playbackHealthJob?.cancel()
+                triggerPlaybackDegraded("live-ended")
+            }
         }
     }
 
@@ -539,6 +550,8 @@ class IJKVideoPlayer(
     }
 
     private fun prepareRoute(route: ChannelRoute, resetRetryBudget: Boolean) {
+        startedLive = false
+        playRequested = false
         startupBuffering = null
         startupSeeks = null
         playbackAttemptGeneration += 1
@@ -584,6 +597,7 @@ class IJKVideoPlayer(
     }
 
     override fun play() {
+        playRequested = canStartPlayback
         if (canStartPlayback && !ijkPlayer.isPlaying) {
             ijkPlayer.start()
             triggerIsPlayingChanged(true)
@@ -591,6 +605,7 @@ class IJKVideoPlayer(
     }
 
     override fun pause() {
+        playRequested = false
         if (ijkPlayer.isPlaying) {
             ijkPlayer.pause()
             triggerIsPlayingChanged(false)
