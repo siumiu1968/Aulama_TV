@@ -71,6 +71,7 @@ import top.yogiczy.mytv.tv.account.RelayStandby
 import top.yogiczy.mytv.tv.account.AulamaSyncProtocol
 import top.yogiczy.mytv.tv.account.AulamaPlaybackCandidate
 import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
+import top.yogiczy.mytv.tv.account.NOW_NEWS_ENTRY
 import top.yogiczy.mytv.tv.account.AulamaPlaybackPolicy
 import top.yogiczy.mytv.tv.account.AulamaAccountManager
 import top.yogiczy.mytv.tv.account.AulamaPlaybackTransport
@@ -1855,6 +1856,7 @@ class MainContentState(
             directRoute.copy(
                 url = attempt.url,
                 relayHls = true,
+                nowNewsRelayId = attempt.id.takeIf { directRoute.url == NOW_NEWS_ENTRY },
                 label = attempt.label,
                 referrer = null,
                 userAgent = null,

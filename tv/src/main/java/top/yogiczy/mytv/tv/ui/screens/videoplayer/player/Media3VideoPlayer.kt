@@ -60,6 +60,8 @@ import top.yogiczy.mytv.tv.ui.utils.IptvStabilityProfile
 import top.yogiczy.mytv.tv.ui.utils.media3BufferTuning
 import top.yogiczy.mytv.tv.account.StrictAulamaHttpClient
 import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
+import top.yogiczy.mytv.tv.account.NOW_NEWS_ENTRY
+import top.yogiczy.mytv.tv.account.NowNewsPlaylist
 import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
@@ -333,7 +335,10 @@ class Media3VideoPlayer(
             it.isHttps && it.host == "aulama.org" && it.port == 443 &&
                 it.encodedPath == "/hermes-api/iptv/hls"
         } == true
-        val transport = if (isRelay) relayHttpClient else mediaHttpClient
+        val base = if (isRelay) relayHttpClient else mediaHttpClient
+        val transport = if (route.url == NOW_NEWS_ENTRY || route.nowNewsRelayId != null) {
+            base.newBuilder().addInterceptor(NowNewsPlaylist(route.url, route.nowNewsRelayId)).build()
+        } else base
         prefetch?.update(emptyList())
         val unmetered = runCatching {
             !(context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered

@@ -1,6 +1,8 @@
 package top.yogiczy.mytv.tv.ui.utils
 
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
+import top.yogiczy.mytv.tv.account.NOW_NEWS_ENTRY
+import top.yogiczy.mytv.tv.account.NowNewsPlaylist
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -206,7 +208,11 @@ internal object IptvRouteProbe {
                 .build()
         }.getOrElse { return FetchResult.DefinitiveFailure }
 
-        val call = client.newCall(request)
+        // Preflight and recovery must inspect the same live window as playback.
+        val transport = if (url == NOW_NEWS_ENTRY && route.url == NOW_NEWS_ENTRY) {
+            client.newBuilder().addInterceptor(NowNewsPlaylist(url, null)).build()
+        } else client
+        val call = transport.newCall(request)
         synchronized(activeCalls) { activeCalls.getOrPut(route.url) { mutableSetOf() }.add(call) }
         val result = try {
             runCatching {
