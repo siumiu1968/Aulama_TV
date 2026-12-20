@@ -350,6 +350,14 @@ class SettingsViewModel : ViewModel() {
             Configs.videoPlayerUserAgent = value
         }
 
+    private var _videoPlayerLiveReserve by mutableStateOf(Configs.videoPlayerLiveReserve)
+    var videoPlayerLiveReserve: Boolean
+        get() = _videoPlayerLiveReserve
+        set(value) {
+            _videoPlayerLiveReserve = value
+            Configs.videoPlayerLiveReserve = value
+        }
+
     private var _videoPlayerLoadTimeout by mutableLongStateOf(Configs.videoPlayerLoadTimeout)
     var videoPlayerLoadTimeout: Long
         get() = _videoPlayerLoadTimeout
@@ -452,6 +460,7 @@ class SettingsViewModel : ViewModel() {
         _updateForceRemind = Configs.updateForceRemind
         _updateChannel = Configs.updateChannel
         _videoPlayerUserAgent = Configs.videoPlayerUserAgent
+        _videoPlayerLiveReserve = Configs.videoPlayerLiveReserve
         _videoPlayerLoadTimeout = Configs.videoPlayerLoadTimeout
         _videoPlayerAspectRatio = Configs.videoPlayerDisplayMode
         _videoPlayerForceAudioSoftDecode = Configs.videoPlayerForceSoftDecode

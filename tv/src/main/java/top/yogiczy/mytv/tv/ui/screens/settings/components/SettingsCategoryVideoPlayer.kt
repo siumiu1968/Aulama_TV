@@ -33,6 +33,17 @@ fun SettingsCategoryVideoPlayer(
         item {
             SettingsListItem(
                 modifier = Modifier.focusRequester(it),
+                headlineContent = "延遲直播，減少卡頓",
+                supportingContent = "支援的頻道最多延遲約 30 秒，下次轉台生效",
+                trailingContent = { SettingsSwitch(settingsViewModel.videoPlayerLiveReserve) },
+                onSelected = {
+                    settingsViewModel.videoPlayerLiveReserve = !settingsViewModel.videoPlayerLiveReserve
+                },
+            )
+        }
+
+        item {
+            SettingsListItem(
                 headlineContent = "IJK 畫面輸出",
                 supportingContent = "Media3 及 4K 固定使用 SurfaceView",
                 trailingContent = settingsViewModel.videoPlayerRenderMode.label,

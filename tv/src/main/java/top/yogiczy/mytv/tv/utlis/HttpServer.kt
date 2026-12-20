@@ -238,6 +238,7 @@ object HttpServer : Loggable() {
                         updateForceRemind = Configs.updateForceRemind,
                         updateChannel = Configs.updateChannel,
                         videoPlayerUserAgent = Configs.videoPlayerUserAgent,
+                        videoPlayerLiveReserve = Configs.videoPlayerLiveReserve,
                         videoPlayerLoadTimeout = Configs.videoPlayerLoadTimeout,
                         videoPlayerDisplayMode = Configs.videoPlayerDisplayMode,
                     )
@@ -291,6 +292,7 @@ object HttpServer : Loggable() {
         Configs.updateForceRemind = configs.updateForceRemind
         Configs.updateChannel = configs.updateChannel
         Configs.videoPlayerUserAgent = configs.videoPlayerUserAgent
+        configs.videoPlayerLiveReserve?.let { Configs.videoPlayerLiveReserve = it }
         Configs.videoPlayerLoadTimeout = configs.videoPlayerLoadTimeout
         Configs.videoPlayerDisplayMode = configs.videoPlayerDisplayMode
 
@@ -409,6 +411,7 @@ private data class AllSettings(
     val updateForceRemind: Boolean = false,
     val updateChannel: String = "",
     val videoPlayerUserAgent: String = "",
+    val videoPlayerLiveReserve: Boolean? = null,
     val videoPlayerLoadTimeout: Long = 0,
     val videoPlayerDisplayMode: VideoPlayerDisplayMode = VideoPlayerDisplayMode.ORIGINAL,
 )

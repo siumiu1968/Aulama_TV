@@ -1683,6 +1683,7 @@ class MainContentState(
                 (nextAllowedTransport() != null || remainingProbeViableRoutes(
                     routeAttemptOrder, routeAttemptCursor, routeProbeResults,
                 ).isNotEmpty()),
+            freshTune = this.opening.awaitingPicture && _currentPlaybackEpgProgramme == null,
             automaticRelay = routeAttemptPass == 0 &&
                 playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
                 attempt.transport == AulamaPlaybackTransport.RELAY && !isManualRoute &&

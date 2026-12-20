@@ -143,6 +143,7 @@ object Configs {
 
         /** 播放器 加載超時 */
         VIDEO_PLAYER_LOAD_TIMEOUT,
+        VIDEO_PLAYER_LIVE_RESERVE,
 
         /** 播放器 顯示模式 */
         VIDEO_PLAYER_DISPLAY_MODE,
@@ -421,6 +422,10 @@ object Configs {
             Constants.VIDEO_PLAYER_USER_AGENT
         }
         set(value) = SP.putString(KEY.VIDEO_PLAYER_USER_AGENT.name, value)
+
+    var videoPlayerLiveReserve: Boolean
+        get() = SP.getBoolean(KEY.VIDEO_PLAYER_LIVE_RESERVE.name, false)
+        set(value) = SP.putBoolean(KEY.VIDEO_PLAYER_LIVE_RESERVE.name, value)
 
     /** 播放器 加載超時 */
     var videoPlayerLoadTimeout: Long

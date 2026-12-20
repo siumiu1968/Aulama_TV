@@ -357,6 +357,7 @@ class VideoPlayerState(
         learnedHealth: IptvRouteHealth? = null,
         firstFrameTimeoutMs: Long = IptvPlaybackHealthPolicy.firstFrameTimeoutMs,
         automaticRelay: Boolean = false,
+        freshTune: Boolean = false,
         opening: okhttp3.Interceptor? = null,
         fastHandshakeFallback: Boolean = false,
     ) {
@@ -404,6 +405,7 @@ class VideoPlayerState(
         continuousHealthStartMs = 0L
         attemptedPlaybackModes += mode
         prepareWithMode(route, mode, opening, fastHandshakeFallback)
+        (instance as? Media3VideoPlayer)?.useLiveReserve = freshTune && Configs.videoPlayerLiveReserve
     }
 
     fun play() {

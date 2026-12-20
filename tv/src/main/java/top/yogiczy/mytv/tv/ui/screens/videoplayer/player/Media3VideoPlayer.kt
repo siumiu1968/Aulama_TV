@@ -20,6 +20,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -251,6 +252,8 @@ class Media3VideoPlayer(
     private val mediaHttpClient by lazy { playbackClient(OkHttp.client.newBuilder()) }
     internal var opening: okhttp3.Interceptor? = null
     internal var fastHandshakeFallback = false
+    internal var useLiveReserve = false
+    private var reserveSource: ReservedLiveSource? = null
     private val startupPolicy = StartupHandshakePolicy()
     private val relayHttpClient by lazy {
         playbackClient(StrictAulamaHttpClient.relayBuilder().apply { opening?.let { addInterceptor(it) } })
@@ -413,7 +416,10 @@ class Media3VideoPlayer(
                         DefaultHlsPlaylistTracker(data, errors, parsers, cmcd, 7.5)
                     }
                 }
-                factory.createMediaSource(mediaItem)
+                val hls = factory.createMediaSource(mediaItem)
+                if (useLiveReserve && liveOffsetTargetMs == null) {
+                    ReservedLiveSource(hls, lowRam).also { reserveSource = it }
+                } else hls
             }
 
             C.CONTENT_TYPE_RTSP -> {
@@ -479,6 +485,7 @@ class Media3VideoPlayer(
         } else {
             Util.inferContentType(uri)
         }
+        reserveSource = null
         val mediaSource = getMediaSource(uri, route, resolvedContentType)
 
         if (mediaSource != null) {
@@ -508,6 +515,22 @@ class Media3VideoPlayer(
 
         override fun onPlayerError(ex: androidx.media3.common.PlaybackException) {
             log.e("onPlayerError", ex)
+
+            // A sliding playlist can still list media that has already expired.
+            // Reopen the same source once without the extra delay, only before
+            // playback. A mid-programme retry must not replay previous content.
+            val status = generateSequence<Throwable>(ex) { it.cause }.take(10)
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+            val route = currentRoute
+            if (route != null && canStartPlayback && liveOffsetTargetMs == null &&
+                retryAtNormalOffset(reserveSource?.extended == true, liveStart.started, status)
+            ) {
+                useLiveReserve = false
+                opening = null
+                log.d("TVTune expired reserve, retrying current source at normal offset")
+                prepareInternal(route, C.CONTENT_TYPE_HLS)
+                return
+            }
 
             // No video reached the decoder. Avoid another full engine timeout on the
             // same failed handshake when another source or transport is available.
@@ -651,6 +674,10 @@ class Media3VideoPlayer(
                     videoPlayer.isCurrentMediaItemLive && videoPlayer.isCurrentMediaItemDynamic,
                     currentRoute?.url,
                 )
+                if (startedLive && (relayHls || useLiveReserve) && !videoPlayer.currentTimeline.isEmpty) {
+                    val window = videoPlayer.currentTimeline.getWindow(0, Timeline.Window())
+                    log.d("TVTune windowMs=${window.durationMs} targetMs=${window.liveConfiguration?.targetOffsetMs} queuedMs=${videoPlayer.totalBufferedDuration}")
+                }
                 triggerFirstFrame()
                 startPlaybackHealthMonitor()
             }

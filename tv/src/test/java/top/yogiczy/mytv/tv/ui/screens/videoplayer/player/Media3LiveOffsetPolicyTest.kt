@@ -2,9 +2,39 @@ package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class Media3LiveOffsetPolicyTest {
+    @Test
+    fun onlyExpiredMediaBeforePlaybackCanDropTheReserve() {
+        assertTrue(retryAtNormalOffset(true, false, 404))
+        assertTrue(retryAtNormalOffset(true, false, 410))
+        assertFalse(retryAtNormalOffset(false, false, 404))
+        assertFalse(retryAtNormalOffset(true, true, 404))
+        assertFalse(retryAtNormalOffset(true, false, 401))
+        assertFalse(retryAtNormalOffset(true, false, 502))
+        assertFalse(retryAtNormalOffset(true, false, null))
+    }
+
+    @Test
+    fun selectPublishedSegmentWithoutUsingTheExpiringTail() {
+        fun select(duration: Int, default: Int, step: Int = 2) =
+            reserveStartUs(duration * 1_000_000L, default * 1_000_000L,
+                (0 until duration step step).map { it * 1_000_000L })
+        assertEquals(30_000_000L, select(60, 46))
+        assertEquals(40_000_000L, reserveStartUs(
+            60_000_000L, 46_000_000L, (0..58 step 2).map { it * 1_000_000L }, lowRam = true,
+        ))
+        assertEquals(8_000_000L, select(32, 18))
+        assertEquals(32_000_000L, select(56, 40, 8))
+        assertNull(select(18, 4))
+        assertNull(select(16, 0))
+        assertNull(select(40, 8, 8))
+        assertNull(reserveStartUs(-1, -1, emptyList()))
+    }
+
     @Test
     fun relayCoversBatchedPublicationAndHonoursExplicitOffsets() {
         assertEquals(14_000L, liveTargetForPlayback(true, null))
