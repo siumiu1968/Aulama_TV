@@ -10,6 +10,13 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun recoveredRelayPreparesInParallelOnlyWhileAutomaticBackupIsStillTrying() {
+        assertTrue(prepareCompetingRelay(relay = true, automatic = true, terminal = false))
+        assertFalse(prepareCompetingRelay(relay = false, automatic = true, terminal = false))
+        assertFalse(prepareCompetingRelay(relay = true, automatic = false, terminal = false))
+        assertFalse(prepareCompetingRelay(relay = true, automatic = true, terminal = true))
+    }
+
     @Test fun liveReturnPollsQuicklyThenBacksOffWithoutWaitingThirtySeconds() {
         assertEquals(1_000L, liveReturnDelayMs(0))
         assertEquals(2_000L, liveReturnDelayMs(30))

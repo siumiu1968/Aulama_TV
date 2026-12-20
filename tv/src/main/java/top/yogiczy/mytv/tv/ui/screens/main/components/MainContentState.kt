@@ -43,6 +43,7 @@ import top.yogiczy.mytv.core.data.utils.Loggable
 import top.yogiczy.mytv.tv.ui.material.Snackbar
 import top.yogiczy.mytv.tv.ui.screens.settings.SettingsViewModel
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.VideoPlayerState
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.preferStallTransport
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.rememberVideoPlayerState
 import top.yogiczy.mytv.tv.ui.utils.IptvDisplayCapabilities
 import top.yogiczy.mytv.tv.ui.utils.IptvDegradationReason
@@ -223,6 +224,16 @@ private data class InterruptedLive(
     val guard: LivePlaylistGuard,
     var notified: LiveEdge? = null,
 )
+
+private data class LiveReturn(
+    val target: InterruptedLive,
+    val end: LiveEdge,
+    val handoff: AulamaAccountManager.PreparedPlan?,
+)
+
+internal fun prepareCompetingRelay(
+    relay: Boolean, automatic: Boolean, terminal: Boolean,
+): Boolean = relay && automatic && !terminal
 
 internal fun liveReturnDelayMs(round: Int): Long = when {
     round < 30 -> 1_000L
@@ -594,11 +605,11 @@ class MainContentState(
                 }
             }
             finishCurrentWatchSession()
+            val useBackup = preferStallTransport(reason, videoPlayerState.hasReadyStallBackup)
             if (mustRecover) startRoutePreflight()
             val shouldReload = shouldReloadCurrentCandidate(
                 reason, videoPlayerState.hasTriedAlternatePlaybackMode,
             )
-            val useBackup = reason == "long-rebuffer" && videoPlayerState.hasReadyStallBackup()
             if (shouldReload && !useBackup && scheduleSameCandidateReload(failedHealthKey)) {
                 Snackbar.show("播放停頓，原線重試中")
                 return@onPlaybackDegraded
@@ -1252,7 +1263,7 @@ class MainContentState(
         fun allowed(target: InterruptedLive) = target.candidate.transport == AulamaPlaybackTransport.DIRECT ||
             (target.owner != null && target.owner == AulamaAccount.manager.accountOwnerId() &&
                 AulamaAccount.manager.isSuperAdmin() && target.candidate.id in selectionTransportIds())
-        suspend fun awaitFresh(lane: List<InterruptedLive>, phaseMs: Long): Pair<InterruptedLive, LiveEdge>? {
+        suspend fun awaitFresh(lane: List<InterruptedLive>, phaseMs: Long): LiveReturn? {
             var round = 0
             // The two lanes have independent clocks. One slow upstream or
             // authorization renewal cannot delay polling the other one.
@@ -1278,7 +1289,30 @@ class MainContentState(
                     IptvRouteProbe.liveEdgeFor(route)
                 }
                 if (edge != null && target.guard.ready(edge, target.notified) && valid() && allowed(target)) {
-                    return target to edge
+                    // Keep the backup decoding while renewing the recovered relay.
+                    // Its first frame cancels this watcher, including the plan GET.
+                    val competing = prepareCompetingRelay(
+                        target.candidate.transport == AulamaPlaybackTransport.RELAY,
+                        !isManualRoute && playbackTransportPreferenceId == "auto",
+                        videoPlayerState.hasTerminalRetry,
+                    )
+                    val handoff = if (competing) {
+                        val plan = withTimeoutOrNull(RELAY_RESOLUTION_TIMEOUT_MS) {
+                            AulamaAccount.manager.prepareRelayPlan(route.url, route.referrer, route.userAgent)
+                        }
+                        if (!valid() || !allowed(target) || activeNetworkScope != currentIptvNetworkScope(context)) return null
+                        if (plan == null || plan.candidates.none {
+                                it.id == target.candidate.id && it.transport == AulamaPlaybackTransport.RELAY
+                            }
+                        ) {
+                            // Do not tear down the other player for a missing relay.
+                            // The normal token refresh path remains available at exhaustion.
+                            delay(1_000L)
+                            continue
+                        }
+                        plan
+                    } else null
+                    return LiveReturn(target, edge, handoff)
                 }
             }
         }
@@ -1286,7 +1320,7 @@ class MainContentState(
             // Give a ready backup the first opportunity. If a replacement
             // hangs, don't wait for the whole route/decoder pass to finish.
             val lanes = feeds.filter(::allowed).withIndex().groupBy({ it.index % 2 }, { it.value })
-            val (target, end) = RelayStandby.firstVerified(lanes.map { (index, lane) ->
+            val (target, end, handoff) = RelayStandby.firstVerified(lanes.map { (index, lane) ->
                 suspend { awaitFresh(lane, index * 150L) }
             }) ?: return@launch
             if (!valid() || !allowed(target)) return@launch
@@ -1303,7 +1337,7 @@ class MainContentState(
             routeAttemptCursor = 0
             _currentChannelUrlIdx = target.index
             log.d("TVTune new live segment, resuming")
-            prepareCurrentRoute(retrying = true, resumeTransport = target.candidate.id)
+            prepareCurrentRoute(retrying = true, handoff = handoff, resumeTransport = target.candidate.id)
         }
     }
 

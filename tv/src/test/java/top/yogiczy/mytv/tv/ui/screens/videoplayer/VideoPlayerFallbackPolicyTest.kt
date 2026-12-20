@@ -179,6 +179,18 @@ class VideoPlayerFallbackPolicyTest {
     }
 
     @Test
+    fun `starvation prefers a backup without suppressing decoder recovery on other faults`() {
+        for (reason in listOf("audio-underrun", "long-rebuffer")) {
+            assertTrue(preferStallTransport(reason) { true })
+            assertFalse(preferStallTransport(reason) { false })
+            assertTrue(shouldTryPlaybackModeFallbackForDegradation(reason))
+        }
+        for (reason in listOf("ijk-decode-stalled", "video-output-stalled", "first-frame-timeout")) {
+            assertFalse(preferStallTransport(reason) { error("No route lookup for decoder faults") })
+        }
+    }
+
+    @Test
     fun `low fps keeps rendering while hard stalls can change engine`() {
         assertFalse(shouldTryPlaybackModeFallbackForDegradation("ijk-slow-rendering"))
         assertFalse(shouldTryPlaybackModeFallbackForDegradation("ijk-av-sync-drift"))

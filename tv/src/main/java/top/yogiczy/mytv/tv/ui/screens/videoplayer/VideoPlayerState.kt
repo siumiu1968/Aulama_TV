@@ -161,6 +161,12 @@ internal fun shouldTryFirstFrameDecoderFallback(
     recoveringLive: Boolean = false,
 ): Boolean = (quality == ChannelQuality.UHD_4K && !recoveringLive) || (videoWidth > 0 && videoHeight > 0)
 
+// Three audio starvation episodes on an already playing stream can be a
+// delivery fault. Use an eligible automatic backup before retrying the same
+// URL with a different decoder. Keep decoder recovery for pinned routes.
+internal fun preferStallTransport(reason: String, available: () -> Boolean): Boolean =
+    (reason == "audio-underrun" || reason == "long-rebuffer") && available()
+
 internal fun shouldTryPlaybackModeFallbackForDegradation(reason: String): Boolean = reason !in setOf(
     "playlist-stuck",
     "live-ended",
@@ -661,6 +667,7 @@ class VideoPlayerState(
         if (
             allowPlaybackModeFallback && !stalledPlaylist &&
             attemptedPlaybackModes.size == 1 &&
+            !preferStallTransport(reason, hasReadyStallBackup) &&
             tryPlaybackModeFallback()
         ) return
         if (reason == "playlist-stuck" || reason == "long-rebuffer") {
@@ -688,7 +695,7 @@ class VideoPlayerState(
                 // Before 12 s only a progressing standby may interrupt playback.
                 // At the deadline the decoder already proved it can render this
                 // stream. Avoid another full player timeout on the same dry URL.
-                IptvDegradationReason.LongRebuffer -> !hasReadyStallBackup()
+                IptvDegradationReason.LongRebuffer -> true
                 else -> currentRoute?.quality == ChannelQuality.UHD_4K
             },
         )
