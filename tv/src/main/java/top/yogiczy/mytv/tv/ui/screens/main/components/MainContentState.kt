@@ -205,9 +205,12 @@ internal fun recoveryOrder(
 
 internal fun bypassStaleFeed(
     reason: String, automaticLive: Boolean, alreadyPlaying: Boolean, independentBackup: Boolean,
-    previousRelayFailed: Boolean, verified: Boolean,
+    previousRelayFailed: Boolean, verified: Boolean, missedManifestDeadline: Boolean = false,
 ): Boolean {
-    if (!automaticLive || !alreadyPlaying || !independentBackup) return false
+    if (!automaticLive || !independentBackup) return false
+    // A cold tune can also lose its upstream. A regional probe winning
+    // early is not a timeout and must retain its place in the queue.
+    if (!alreadyPlaying) return reason == "first-frame-timeout" && (verified || missedManifestDeadline)
     return when (reason) {
         "playlist-stuck" -> true
         "first-frame-timeout", "long-rebuffer", "source-error" -> verified || previousRelayFailed
@@ -483,8 +486,8 @@ class MainContentState(
         }
 
         videoPlayerState.cancelNeighbourWork = ::cancelNeighbours
-        // On a recovery after playback began, spend one of the two
-        // manifest checks on a different upstream instead of another region.
+        // During startup and recovery, use one of the two manifest checks
+        // for an independent feed rather than racing only regional mirrors.
         videoPlayerState.confirmRelayStandby = standby@{ startup ->
             val generation = transportResolutionGeneration
             val cursor = transportAttemptCursor
@@ -1437,7 +1440,8 @@ class MainContentState(
             (health[IptvRouteHealthStore.scopedCandidateKey(url, id, network)]?.successCount ?: 0) > 0
     }
 
-    private fun automaticLiveRecovery() = !opening.awaitingPicture && !isManualRoute &&
+    private fun automaticLiveRecovery() = !isManualRoute &&
+        (!opening.awaitingPicture || currentPlaybackTransport() == AulamaPlaybackTransport.RELAY) &&
         _currentPlaybackEpgProgramme == null && routeAttemptPass == 0 &&
         playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
         activeNetworkScope == currentIptvNetworkScope(context)
@@ -1468,6 +1472,7 @@ class MainContentState(
         val next = remaining.firstOrNull() ?: return false
         return bypassStaleFeed(
             reason, automaticLive = automaticLiveRecovery(), alreadyPlaying = !opening.awaitingPicture,
+            missedManifestDeadline = videoPlayerState.missedRelayManifestDeadline,
             independentBackup = !sharesLiveFeed(active, _currentChannel.routes[next]),
             previousRelayFailed = currentPlaybackTransport() == AulamaPlaybackTransport.RELAY && previousRelayFailed(),
             verified = recoveryPlan?.let { plan ->

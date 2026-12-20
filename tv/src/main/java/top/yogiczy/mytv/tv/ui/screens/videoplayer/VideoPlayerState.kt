@@ -274,6 +274,8 @@ class VideoPlayerState(
     private var playbackHealthWindow: IptvPlaybackHealthWindow =
         IptvPlaybackHealthPolicy.start(0L)
     private var relayCheckpoint = RelayCheckpoint.SKIP
+    internal var missedRelayManifestDeadline = false
+        private set
     private var currentFirstFrameTimeoutMs = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
     private var degradedReported = false
     internal var hasReadyStallBackup: () -> Boolean = { false }
@@ -733,6 +735,7 @@ class VideoPlayerState(
     }
 
     private fun resetPlaybackHealthWindow() {
+        missedRelayManifestDeadline = false
         firstFrameHealthJob?.cancel()
         ratioHealthJob?.cancel()
         val generation = playbackGeneration
@@ -754,6 +757,9 @@ class VideoPlayerState(
                             isBuffering, isPlaying, width, height, backup,
                         )
                     ) {
+                        // A ready regional standby may interrupt earlier. Only this actual
+                        // deadline proves that the manifest never arrived.
+                        missedRelayManifestDeadline = (instance as? Media3VideoPlayer)?.receivedRelayPlaylist == false
                         reportPlaybackDegraded("first-frame-timeout")
                         return@launch
                     }

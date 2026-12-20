@@ -48,6 +48,16 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertFalse(bypassStaleFeed("dropped-frames", true, true, true, true, true))
     }
 
+    @Test fun coldTuneTriesAnIndependentFeedOnlyWhenVerifiedOrTheManifestDeadlineWasMissed() {
+        val reason = "first-frame-timeout"
+        assertTrue(bypassStaleFeed(reason, true, false, true, false, true))
+        assertTrue(bypassStaleFeed(reason, true, false, true, false, false, missedManifestDeadline = true))
+        assertFalse(bypassStaleFeed(reason, true, false, true, true, false))
+        assertFalse(bypassStaleFeed(reason, true, false, false, true, true, missedManifestDeadline = true))
+        assertFalse(bypassStaleFeed(reason, false, false, true, true, true, missedManifestDeadline = true))
+        assertFalse(bypassStaleFeed("source-error", true, false, true, true, false, missedManifestDeadline = true))
+    }
+
     @Test fun legacyInputsRequireAProvenRelayAndNeverAcceptEmbeddedCredentials() {
         assertTrue(eligibleRelayInput("https://example.test/a", false))
         assertTrue(eligibleRelayInput("http://example.test/a", true))
