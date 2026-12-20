@@ -106,4 +106,4 @@
 
 可從[選線紀錄](./tv/src/main/java/top/yogiczy/mytv/tv/ui/utils/IptvRouteHealthStore.kt)、[來源探測](./tv/src/main/java/top/yogiczy/mytv/tv/ui/utils/IptvRouteProbe.kt)、[供應率量度](./tv/src/main/java/top/yogiczy/mytv/tv/ui/utils/LiveSupplyMeter.kt)和[動態緩衝](./tv/src/main/java/top/yogiczy/mytv/tv/ui/screens/videoplayer/player/LiveBuffer.kt)閱讀播放邏輯。[共用資料層](./core/data)處理頻道清單和節目資料。
 
-本項目以 [MIT 授權](./LICENSE) 發布，感謝 [my-tv](https://github.com/lizongying/my-tv) 和 [fanmingming/live](https://github.com/fanmingming/live)。第三方直播內容的權利屬原權利人所有，請只使用自己擁有或獲授權的來源。
+Aulama 自家程式碼採用 [MITNC-1.0](./LICENSE)。上游 [mytv-android](https://github.com/yaoxieyoulei/mytv-android) 程式碼沿用 [MIT 授權](./licenses/mytv-android-MIT.txt)。感謝 [my-tv](https://github.com/lizongying/my-tv) 和 [fanmingming/live](https://github.com/fanmingming/live)。第三方直播內容的權利屬原權利人所有，請只使用自己擁有或獲授權的來源。
