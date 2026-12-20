@@ -10,6 +10,31 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun aMirrorIsDeferredInEitherDirectionAndNeverDeleted() {
+        val routes = listOf(
+            ChannelRoute("https://example.test/entry", ChannelQuality.UHD_4K, "4K 主線"),
+            ChannelRoute("https://example.test/mirror", ChannelQuality.UHD_4K, "4K 備用1 · 同上游直連"),
+            httpRoute, httpRoute.copy(url = "https://example.test/other"),
+        )
+        assertEquals(listOf(3, 2, 1), recoveryOrder(routes, 0, listOf(1, 3, 2), true))
+        assertEquals(listOf(2, 0), recoveryOrder(routes, 1, listOf(0, 2), true))
+        assertEquals(listOf(1, 2), recoveryOrder(routes, 0, listOf(1, 2), false))
+        assertEquals(listOf(1), recoveryOrder(routes, 0, listOf(1), true))
+        assertTrue(sharesLiveFeed(httpRoute, httpRoute.copy(label = "備用")))
+        assertFalse(sharesLiveFeed(routes[0], routes[2]))
+    }
+
+    @Test fun staleLiveRecoveryRespectsExplicitSelectionAndRequiresAnIndependentSource() {
+        assertTrue(bypassStaleFeed("playlist-stuck", true, true, true, false, false))
+        assertFalse(bypassStaleFeed("playlist-stuck", false, true, true, true, true))
+        assertFalse(bypassStaleFeed("playlist-stuck", true, false, true, true, true))
+        assertFalse(bypassStaleFeed("playlist-stuck", true, true, false, true, false))
+        assertFalse(bypassStaleFeed("long-rebuffer", true, true, true, false, false))
+        assertTrue(bypassStaleFeed("long-rebuffer", true, true, true, false, true))
+        assertTrue(bypassStaleFeed("first-frame-timeout", true, true, true, true, false))
+        assertFalse(bypassStaleFeed("dropped-frames", true, true, true, true, true))
+    }
+
     @Test fun legacyInputsRequireAProvenRelayAndNeverAcceptEmbeddedCredentials() {
         assertTrue(eligibleRelayInput("https://example.test/a", false))
         assertTrue(eligibleRelayInput("http://example.test/a", true))

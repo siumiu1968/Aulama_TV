@@ -33,6 +33,7 @@ import top.yogiczy.mytv.tv.ui.utils.LiveSupplyMeter
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_AUDIO_ONLY_STARTUP
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.IJK_STARTUP_SEEK_LOOP
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LeTvVideoPlayer
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LivePlaylistGuard
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.RelayDrainMonitor
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.Media3VideoPlayer
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
@@ -350,8 +351,9 @@ class VideoPlayerState(
     val hasTriedAlternatePlaybackMode: Boolean
         get() = attemptedPlaybackModes.size > 1
 
-    fun prepare(
+    internal fun prepare(
         route: ChannelRoute,
+        liveGuard: LivePlaylistGuard? = null,
         retrying: Boolean = false,
         preferredPlaybackMode: IptvPlaybackMode? = null,
         learnedHealth: IptvRouteHealth? = null,
@@ -405,7 +407,10 @@ class VideoPlayerState(
         continuousHealthStartMs = 0L
         attemptedPlaybackModes += mode
         prepareWithMode(route, mode, opening, fastHandshakeFallback)
-        (instance as? Media3VideoPlayer)?.useLiveReserve = freshTune && Configs.videoPlayerLiveReserve
+        (instance as? Media3VideoPlayer)?.let {
+            it.useLiveReserve = freshTune && Configs.videoPlayerLiveReserve
+            it.liveGuard = liveGuard
+        }
     }
 
     fun play() {
@@ -651,6 +656,9 @@ class VideoPlayerState(
             attemptedPlaybackModes.size == 1 &&
             tryPlaybackModeFallback()
         ) return
+        if (reason == "playlist-stuck" || reason == "long-rebuffer") {
+            (instance as? Media3VideoPlayer)?.markFailedWindow()
+        }
         degradedReported = true
         continuousHealthStartMs = 0L
         bufferingHealthJob?.cancel()

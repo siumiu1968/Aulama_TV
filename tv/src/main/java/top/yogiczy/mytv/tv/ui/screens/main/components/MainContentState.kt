@@ -19,6 +19,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine   // 1. 新增
 import androidx.compose.ui.platform.LocalContext          // 2. 新增
 import android.os.Build
 import android.content.Context
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LivePlaylistGuard
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.RelayDrainMonitor
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.isLikelyHlsStreamUrl
 import top.yogiczy.mytv.tv.ui.utils.Configs
@@ -185,6 +186,33 @@ internal fun eligibleRelayInput(url: String, knownRelay: Boolean): Boolean =
     AulamaSyncProtocol.isSafePlanUrl(url) &&
         (url.startsWith("https://") || (knownRelay && url.startsWith("http://")))
 
+// Some entries are an HTTP redirect and its final URL. Keep both for
+// manual selection, but after a live failure exhaust independent feeds first.
+internal fun sharesLiveFeed(active: ChannelRoute, candidate: ChannelRoute): Boolean =
+    active.url == candidate.url || (candidate.quality == active.quality &&
+        (("主線" in active.label && "同上游" in candidate.label) ||
+            ("同上游" in active.label && "主線" in candidate.label)))
+
+internal fun recoveryOrder(
+    routes: List<ChannelRoute>, current: Int, remaining: List<Int>, automaticLive: Boolean,
+): List<Int> {
+    val active = routes.getOrNull(current) ?: return remaining
+    if (!automaticLive) return remaining
+    return remaining.sortedBy { sharesLiveFeed(active, routes[it]) }
+}
+
+internal fun bypassStaleFeed(
+    reason: String, automaticLive: Boolean, alreadyPlaying: Boolean, independentBackup: Boolean,
+    previousRelayFailed: Boolean, verified: Boolean,
+): Boolean {
+    if (!automaticLive || !alreadyPlaying || !independentBackup) return false
+    return when (reason) {
+        "playlist-stuck" -> true
+        "first-frame-timeout", "long-rebuffer", "source-error" -> verified || previousRelayFailed
+        else -> false
+    }
+}
+
 private data class VerifiedBackup(
     val region: AulamaPlaybackCandidate? = null,
     val source: AulamaAccountManager.PreparedPlan? = null,
@@ -227,6 +255,7 @@ class MainContentState(
 
     private var routeAttemptOrder = emptyList<Int>()
     private var routeAttemptCursor = 0
+    private val liveGuards = mutableMapOf<Int, LivePlaylistGuard>()
     private var routeAttemptPass = 0
     private val firstPassDirectModes = mutableMapOf<Int, IptvPlaybackMode>()
     private val routeLastAttemptAt = mutableMapOf<Int, Long>()
@@ -435,27 +464,35 @@ class MainContentState(
                 currentIptvNetworkScope(context) == network && videoPlayerState.isPlaybackForeground
             if (!valid()) return@standby false
             val alternatives = attempts.drop(cursor + 1)
-            val next = if (startup && !opening.awaitingPicture && routeAttemptPass == 0 &&
+            val sources = if (automaticLiveRecovery() &&
                 currentPlaybackTransport() == AulamaPlaybackTransport.RELAY &&
-                alternatives.firstOrNull()?.transport != AulamaPlaybackTransport.DIRECT &&
                 network in listOf(IptvNetworkScope.WIFI, IptvNetworkScope.ETHERNET, IptvNetworkScope.VPN)
-            ) nextRecoveryRoute() else null
-            val ready = if (next == null) {
+            ) recoverySources() else emptyList()
+            val ready = if (sources.isEmpty()) {
                 RelayStandby.firstReady(alternatives) { RelayStandby.progressing(it, startup, ::valid) }
             } else {
-                val winner = RelayStandby.firstVerified(listOf(
-                    suspend {
+                // Once another region has already failed, spend both bounded
+                // checks on independent feeds. A frozen 200 is not a winner.
+                val checks = mutableListOf<suspend () -> VerifiedBackup?>()
+                if (alternatives.firstOrNull()?.transport == AulamaPlaybackTransport.RELAY &&
+                    (!previousRelayFailed() || sources.size == 1)
+                ) {
+                    checks.add {
                         RelayStandby.firstReady(alternatives.take(1)) {
-                            RelayStandby.progressing(it, true, ::valid)
+                            RelayStandby.progressing(it, startup, ::valid)
                         }?.let { VerifiedBackup(region = it) }
-                    },
-                    suspend {
-                        delay(1_500L)
-                        if (!valid()) null else verifyRecoverySource(next, ::valid)?.let { VerifiedBackup(source = it) }
-                    },
-                )) ?: return@standby false
+                    }
+                }
+                for (source in sources.take(2 - checks.size)) {
+                    checks.add {
+                        delay(1_100L)
+                        if (!valid()) null else verifyRecoverySource(source, ::valid)?.let { VerifiedBackup(source = it) }
+                    }
+                }
+                val winner = RelayStandby.firstVerified(checks) ?: return@standby false
                 if (!valid()) return@standby false
-                if (winner.source != null && next == nextRecoveryRoute()) {
+                if (winner.source != null && recoverySources().any { it.url == winner.source.url }) {
+                    recoveryPlanJob?.cancel()
                     recoveryPlan = winner.source
                     return@standby true
                 }
@@ -560,10 +597,8 @@ class MainContentState(
                     failedRoute.url, selectionTransportIds(), IptvRouteHealthStore.snapshot(),
                     activeNetworkScope, System.currentTimeMillis(),
                 )
-            val verifiedSource = reason == "first-frame-timeout" && shouldRecordHealth &&
-                !opening.awaitingPicture && !isManualRoute && playbackTransportPreferenceId == "auto" &&
-                relayPlanAllowed() && recoveryPlan?.opening != null && recoveryPlan?.url == nextRecoveryRoute()?.url
-            if (playNextRoute(forceSwitch = mustRecover, preferNewSource = verifiedSource || changeSource || reason == "live-ended")) {
+            val bypass = shouldBypassStaleFeed(reason, shouldRecordHealth)
+            if (playNextRoute(forceSwitch = mustRecover, preferNewSource = bypass || changeSource || reason == "live-ended")) {
                 val nextRoute = currentRouteOrNull()
                 val target = nextRoute?.quality?.label ?: "後備"
                 Snackbar.show("正在切換至 $target 線路")
@@ -615,7 +650,8 @@ class MainContentState(
                 return@onError true
             }
 
-            if (playNextRoute(forceSwitch = true)) {
+            if (playNextRoute(forceSwitch = true,
+                    preferNewSource = shouldBypassStaleFeed("source-error", shouldRecordHealth))) {
                 true
             } else {
                 showPlaybackExhausted(error)
@@ -895,6 +931,7 @@ class MainContentState(
         routeProbeCompletedAt = 0L
         lastStartupProbeAt = 0L
         recoveryBudget.reset()
+        liveGuards.clear()
         softDegradationNoticeBudget.reset()
         lastFailureHandledKey = null
         routeProbeJob?.cancel()
@@ -1263,16 +1300,43 @@ class MainContentState(
             (health[IptvRouteHealthStore.scopedCandidateKey(url, id, network)]?.successCount ?: 0) > 0
     }
 
-    private fun nextRecoveryRoute(): ChannelRoute? {
-        val next = remainingProbeViableRoutes(
-            routeAttemptOrder, routeAttemptCursor, routeProbeResults,
-        ).firstOrNull() ?: return null
-        return _currentChannel.routes.getOrNull(next)?.takeIf {
-            it.url != currentRouteOrNull()?.url && !ChannelUtil.isHybridWebViewUrl(it.url) &&
+    private fun automaticLiveRecovery() = !opening.awaitingPicture && !isManualRoute &&
+        _currentPlaybackEpgProgramme == null && routeAttemptPass == 0 &&
+        playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
+        activeNetworkScope == currentIptvNetworkScope(context)
+
+    private fun previousRelayFailed() = transportAttempts.take(transportAttemptCursor).any {
+        it.transport == AulamaPlaybackTransport.RELAY
+    }
+
+    private fun recoveryIndices(): List<Int> {
+        val remaining = remainingProbeViableRoutes(routeAttemptOrder, routeAttemptCursor, routeProbeResults)
+        return recoveryOrder(_currentChannel.routes, _currentChannelUrlIdx, remaining, automaticLiveRecovery())
+    }
+
+    private fun recoverySources(): List<ChannelRoute> {
+        val active = currentRouteOrNull() ?: return emptyList()
+        return recoveryIndices().asSequence().map { _currentChannel.routes[it] }.filter {
+            !sharesLiveFeed(active, it) && !ChannelUtil.isHybridWebViewUrl(it.url) &&
                 eligibleRelayInput(it.url, it.url.startsWith("http://") && watchedViaRelay(
                     it.url, activeNetworkScope, selectionTransportIds(), IptvRouteHealthStore.snapshot(),
                 ))
-        }
+        }.distinctBy { it.url }.take(2).toList()
+    }
+
+    private fun shouldBypassStaleFeed(reason: String, recordHealth: Boolean): Boolean {
+        if (!recordHealth) return false
+        val active = currentRouteOrNull() ?: return false
+        val remaining = recoveryIndices()
+        val next = remaining.firstOrNull() ?: return false
+        return bypassStaleFeed(
+            reason, automaticLive = automaticLiveRecovery(), alreadyPlaying = !opening.awaitingPicture,
+            independentBackup = !sharesLiveFeed(active, _currentChannel.routes[next]),
+            previousRelayFailed = currentPlaybackTransport() == AulamaPlaybackTransport.RELAY && previousRelayFailed(),
+            verified = recoveryPlan?.let { plan ->
+                plan.opening?.isFresh() == true && remaining.any { _currentChannel.routes[it].url == plan.url }
+            } == true,
+        )
     }
 
     private suspend fun verifyRecoverySource(
@@ -1312,7 +1376,7 @@ class MainContentState(
             playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
             videoPlayerState.isPlaybackForeground && currentIptvNetworkScope(context) == network
         if (!valid()) return
-        val route = nextRecoveryRoute() ?: return
+        val route = recoverySources().firstOrNull() ?: return
         recoveryPlanJob = coroutineScope.launch {
             try {
                 verifyRecoverySource(
@@ -1659,10 +1723,15 @@ class MainContentState(
         routeStartedAt = System.currentTimeMillis()
         log.d("播放方式 ${attempt.id.takeIf { it in selectionTransportIds() } ?: "other"}")
         val learnedHealth = IptvRouteHealthStore.healthFor(baseRoute.url, attempt.id, activeNetworkScope)
+        val guard = if (_currentPlaybackEpgProgramme == null) {
+            val feed = _currentChannel.routes.indexOfFirst { sharesLiveFeed(baseRoute, it) }
+            liveGuards.getOrPut(feed) { LivePlaylistGuard() }
+        } else null
         videoPlayerState.prepare(
             route,
             retrying = retrying,
-            preferredPlaybackMode = if (attempt.transport == AulamaPlaybackTransport.RELAY) {
+            liveGuard = guard,
+            preferredPlaybackMode = if (attempt.transport == AulamaPlaybackTransport.RELAY || guard?.hasFailure == true) {
                 // Media3's shared OkHttp factory keeps the bearer header on every HLS segment.
                 IptvPlaybackMode.MEDIA3
             } else {
@@ -1725,11 +1794,11 @@ class MainContentState(
             }
             return true
         }
-        val viableRouteIndices = remainingProbeViableRoutes(
-            attemptOrder = routeAttemptOrder,
-            currentCursor = routeAttemptCursor,
-            results = routeProbeResults,
-        )
+        val viableRouteIndices = recoveryIndices()
+        val verifiedIndex = if (preferNewSource && automaticLiveRecovery()) {
+            val verified = recoveryPlan?.takeIf { it.opening?.isFresh() == true }
+            viableRouteIndices.firstOrNull { _currentChannel.routes[it].url == verified?.url }
+        } else null
         // Keep all remaining transports for a single source or a second pass.
         val nextTransport = nextAllowedTransport()
         val switchSource = preferNewSource && viableRouteIndices.firstOrNull()?.let { index ->
@@ -1747,7 +1816,7 @@ class MainContentState(
         }
         val currentRoute = currentRouteOrNull() ?: return false
         if (viableRouteIndices.isEmpty()) return finishRoutePass(forceSwitch)
-        var targetIndex = viableRouteIndices.first()
+        var targetIndex = verifiedIndex ?: viableRouteIndices.first()
         if (!forceSwitch) {
             val now = System.currentTimeMillis()
             val snapshot = IptvRouteHealthStore.snapshot()

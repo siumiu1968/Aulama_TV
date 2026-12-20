@@ -167,6 +167,11 @@ internal class LiveVideoStart {
     fun switchStuckPlaylist(live: Boolean, stuck: Boolean, reset: Boolean): Boolean =
         started && live && (stuck || reset)
 
+    // A generic I/O failure can wrap or omit a playlist reset. The live
+    // default is relative to the same window and may point into old media.
+    fun wouldReplay(live: Boolean, positionMs: Long, restartMs: Long): Boolean =
+        started && live && positionMs >= 0 && (restartMs < 0 || positionMs - restartMs > 500L)
+
     fun update(rendered: Boolean, playing: Boolean): Boolean {
         picture = picture || rendered
         if (started || !picture || !playing) return false
@@ -253,6 +258,9 @@ class Media3VideoPlayer(
     internal var opening: okhttp3.Interceptor? = null
     internal var fastHandshakeFallback = false
     internal var useLiveReserve = false
+    internal var liveGuard: LivePlaylistGuard? = null
+    private var liveParser: LivePlaylistParser? = null
+    internal fun markFailedWindow() { if (startedLive) liveParser?.markFailed() }
     private var reserveSource: ReservedLiveSource? = null
     private val startupPolicy = StartupHandshakePolicy()
     private val relayHttpClient by lazy {
@@ -406,6 +414,13 @@ class Media3VideoPlayer(
         return when (val type = contentType ?: Util.inferContentType(uri)) {
             C.CONTENT_TYPE_HLS -> {
                 val factory = HlsMediaSource.Factory(dataSourceFactory)
+                if (liveOffsetTargetMs == null && isLiveSession(true, route.url)) {
+                    liveGuard?.let { guard ->
+                        val parser = LivePlaylistParser(guard)
+                        liveParser = parser
+                        factory.setPlaylistParserFactory(parser)
+                    }
+                }
                 if (fastHandshakeFallback && !route.relayHls) {
                     factory.setLoadErrorHandlingPolicy(startupPolicy)
                 }
@@ -486,6 +501,7 @@ class Media3VideoPlayer(
             Util.inferContentType(uri)
         }
         reserveSource = null
+        liveParser = null
         val mediaSource = getMediaSource(uri, route, resolvedContentType)
 
         if (mediaSource != null) {
@@ -519,7 +535,13 @@ class Media3VideoPlayer(
             // A sliding playlist can still list media that has already expired.
             // Reopen the same source once without the extra delay, only before
             // playback. A mid-programme retry must not replay previous content.
-            val status = generateSequence<Throwable>(ex) { it.cause }.take(10)
+            val causes = generateSequence<Throwable>(ex) { it.cause }.take(10).toList()
+            if (causes.any { it is StaleLiveWindow }) {
+                log.d("TVTune rejected stale live window")
+                triggerPlaybackDegraded("playlist-stuck")
+                return
+            }
+            val status = causes
                 .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
             val route = currentRoute
             if (route != null && canStartPlayback && liveOffsetTargetMs == null &&
@@ -539,10 +561,11 @@ class Media3VideoPlayer(
                 return
             }
 
+            val activeLive = startedLive && canStartPlayback && videoPlayer.playWhenReady
             if (liveStart.switchStuckPlaylist(
-                    live = startedLive && canStartPlayback && videoPlayer.playWhenReady,
-                    stuck = ex.cause is HlsPlaylistTracker.PlaylistStuckException,
-                    reset = ex.cause is HlsPlaylistTracker.PlaylistResetException,
+                    live = activeLive,
+                    stuck = causes.any { it is HlsPlaylistTracker.PlaylistStuckException },
+                    reset = causes.any { it is HlsPlaylistTracker.PlaylistResetException },
                 )
             ) {
                 triggerPlaybackDegraded("playlist-stuck")
@@ -553,6 +576,17 @@ class Media3VideoPlayer(
                 androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
                 androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> {
                     if (recoverableErrorRetries < MAX_RECOVERABLE_ERROR_RETRIES) {
+                        if (activeLive && ex.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED) {
+                            val timeline = videoPlayer.currentTimeline
+                            val index = videoPlayer.currentMediaItemIndex
+                            val restartMs = if (index in 0 until timeline.windowCount) {
+                                timeline.getWindow(index, Timeline.Window()).defaultPositionMs
+                            } else C.TIME_UNSET
+                            if (liveStart.wouldReplay(activeLive, videoPlayer.currentPosition, restartMs)) {
+                                triggerPlaybackDegraded("playlist-stuck")
+                                return
+                            }
+                        }
                         recoverableErrorRetries += 1
                         videoPlayer.seekToDefaultPosition()
                         videoPlayer.prepare()

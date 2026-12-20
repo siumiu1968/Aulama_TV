@@ -53,7 +53,9 @@ class RelayStandbyTest {
             .protocol(Protocol.HTTP_1_1).code(200).message("OK").body(playlist(1, 5).toResponseBody()).build()
         ) { time }
         val one = opening()
+        assertTrue(one.isFresh())
         one.take(original)!!.use { assertEquals(playlist(1, 5), it.body!!.string()) }
+        assertFalse(one.isFresh())
         assertNull(one.take(original))
         assertNull(opening().take(original.newBuilder().url("https://example.test/other").build()))
         assertNull(opening().take(original.newBuilder().header("Authorization", "other").build()))
@@ -62,6 +64,7 @@ class RelayStandbyTest {
         assertNull(opening().take(original.newBuilder().header("User-Agent", "other").build()))
         val late = opening()
         time += 2_001
+        assertFalse(late.isFresh())
         assertNull(late.take(original))
     }
 

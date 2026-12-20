@@ -15,10 +15,13 @@ internal class RelayOpening(
     private val received = nowMs()
     private val pending = AtomicReference<Response?>(response)
 
+    private fun withinLifetime() = nowMs() - received in 0L..2_000L
+    internal fun isFresh() = pending.get() != null && withinLifetime()
+
     internal fun take(request: Request): Response? {
         val response = pending.getAndSet(null) ?: return null
         val original = response.request
-        if (nowMs() - received !in 0L..2_000L || request.method != "GET" ||
+        if (!withinLifetime() || request.method != "GET" ||
             request.url != original.url || request.header("Range") != null ||
             request.header("Authorization") != original.header("Authorization") ||
             request.header("User-Agent") != original.header("User-Agent")

@@ -6,6 +6,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveVideoStartTest {
+    @Test fun liveIoRecoveryCannotRewindToTheOldDefault() {
+        val gate = LiveVideoStart()
+        assertFalse(gate.wouldReplay(true, 21_856, 8_000))
+        gate.update(rendered = true, playing = true)
+        assertTrue(gate.wouldReplay(true, 21_856, 8_000))
+        assertTrue(gate.wouldReplay(true, 19_861, 14_000))
+        assertTrue(gate.wouldReplay(true, 21_856, Long.MIN_VALUE + 1))
+        assertFalse(gate.wouldReplay(false, 21_856, 8_000))
+        assertFalse(gate.wouldReplay(true, -900, 8_000))
+        assertFalse(gate.wouldReplay(true, 7_800, 8_000))
+        assertFalse(gate.wouldReplay(true, 8_400, 8_000))
+    }
+
     @Test fun onlyLiveSessionsCanFailOverOnEnd() {
         assertTrue(isLiveSession(true, "https://example.org/channel.m3u8"))
         assertFalse(isLiveSession(false, "https://example.org/movie.m3u8"))
