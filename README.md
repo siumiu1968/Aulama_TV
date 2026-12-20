@@ -5,7 +5,7 @@
 
 **Aulama TV** 是一款用遙控器操作的直播播放器。按上下鍵轉台，按 OK 看下一節節目，長按 OK 就能換線或調整播放設定。家人只想看電視時，播放器可以自己挑選線路，並記住這部電視上哪些組合播得穩。
 
-[下載 3.0.0 通用版 APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-all-sdk21.apk)　·　[其他架構與版本](https://github.com/siumiu1968/Aulama_TV/releases)　·　[遙控器指南](#遙控器指南)　·　[播放技術](#播放技術)
+[下載 3.0.1 通用版 APK](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.1/mytv-android-tv-3.0.1-all-sdk21.apk)　·　[其他架構與版本](https://github.com/siumiu1968/Aulama_TV/releases)　·　[遙控器指南](#遙控器指南)　·　[播放技術](#播放技術)
 
 ## 用遙控器走一遍
 
@@ -24,11 +24,11 @@
 
 支援 Android 5.0（API 21）或以上的 Android TV 和 Google TV。下載 APK 後，在電視的檔案管理器開啟，按畫面提示安裝。使用舊版正式版的用戶可直接覆蓋安裝，保留本機設定。
 
-| 電視系統 | 下載 3.0.0 |
+| 電視系統 | 下載 3.0.1 |
 | --- | --- |
-| 不確定系統架構 | [通用版](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-all-sdk21.apk) |
-| 64 位元 ARM | [arm64-v8a](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-arm64-v8a-sdk21.apk) |
-| 32 位元 ARM | [armeabi-v7a](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.0/mytv-android-tv-3.0.0-armeabi-v7a-sdk21.apk) |
+| 不確定系統架構 | [通用版](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.1/mytv-android-tv-3.0.1-all-sdk21.apk) |
+| 64 位元 ARM | [arm64-v8a](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.1/mytv-android-tv-3.0.1-arm64-v8a-sdk21.apk) |
+| 32 位元 ARM | [armeabi-v7a](https://github.com/siumiu1968/Aulama_TV/releases/download/v3.0.1/mytv-android-tv-3.0.1-armeabi-v7a-sdk21.apk) |
 
 **日後有新版本時**，開啟 App 會顯示更新卡片。按上下鍵捲動更新說明，按左右鍵選「立即更新」或「稍後」。下載並驗證完成後，Android 系統安裝器會請你確認安裝。若只想收到簡短通知，可在「設定 → 更新」關閉「開啟時顯示更新卡片」。
 
