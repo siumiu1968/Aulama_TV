@@ -1,5 +1,7 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
@@ -12,6 +14,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class LiveSegmentPrefetchTest {
     private val server = MockWebServer()
@@ -80,6 +83,34 @@ class LiveSegmentPrefetchTest {
         assertEquals("first", read("/a"))
         assertEquals("next", read("/b"))
         assertEquals(2, server.requestCount)
+    }
+
+    @Test fun invalidationCancelsAndClosesOnTheNetworkExecutor() {
+        val caller = Thread.currentThread()
+        val cancelThread = AtomicReference<Thread>()
+        val cancelled = CountDownLatch(1)
+        val received = CountDownLatch(1)
+        val network = transport.newBuilder().eventListener(object : EventListener() {
+            override fun canceled(call: Call) {
+                cancelThread.set(Thread.currentThread())
+                cancelled.countDown()
+            }
+            override fun responseHeadersEnd(call: Call, response: okhttp3.Response) {
+                if (call.request().url.encodedPath == "/b") received.countDown()
+            }
+        }).build()
+        val pending = LiveSegmentPrefetch(network)
+        val live = network.newBuilder().addInterceptor(pending).build()
+        pending.update(listOf(segment(10, "/a"), segment(11, "/b")))
+        server.enqueue(MockResponse().setBody("a"))
+        server.enqueue(MockResponse().setBody("next").setBodyDelay(400, TimeUnit.MILLISECONDS))
+        live.newCall(Request.Builder().url(server.url("/a")).build()).execute().use {
+            assertEquals("a", it.body!!.string())
+        }
+        assertEquals(true, received.await(2, TimeUnit.SECONDS))
+        pending.update(emptyList())
+        assertEquals(true, cancelled.await(2, TimeUnit.SECONDS))
+        assertEquals(false, cancelThread.get() === caller)
     }
 
     @Test fun clearingTheWindowDiscardsTheOldChannelResponse() {

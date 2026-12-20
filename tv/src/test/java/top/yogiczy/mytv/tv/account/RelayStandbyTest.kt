@@ -85,6 +85,23 @@ class RelayStandbyTest {
         assertEquals(2, reads)
     }
 
+    @Test fun alternateSourceCanWinWithoutWaitingForADeadRegion() = runBlocking {
+        var cancelled = false
+        var calls = 0
+        val winner = RelayStandby.firstVerified(listOf(
+            suspend { calls++; try { kotlinx.coroutines.awaitCancellation() } finally { cancelled = true } },
+            suspend { calls++; "fresh" },
+            suspend { calls++; "outside budget" },
+        ))
+        assertEquals("fresh", winner)
+        assertTrue(cancelled)
+        assertEquals(2, calls)
+        assertEquals("valid", RelayStandby.firstVerified(listOf(
+            suspend { throw java.io.IOException() }, suspend { "valid" },
+        )))
+        assertNull(RelayStandby.firstVerified<String>(listOf(suspend { null }, suspend { null })))
+    }
+
     @Test fun aSlowOrDeadBackupDoesNotBlockTheSecondRelay() = runBlocking {
         val relays = listOf("hk", "sg", "jp").map {
             AulamaPlaybackCandidate(it, AulamaPlaybackTransport.RELAY, "https://example.test/$it", it)
@@ -131,6 +148,21 @@ class RelayStandbyTest {
         assertNull(RelayStandby.window(playlist(3, 8) + "#EXT-X-ENDLIST"))
         assertNull(RelayStandby.window(playlist(3, 8) + "#EXTINF:3,\n"))
         assertNull(RelayStandby.window(playlist(Long.MAX_VALUE, 2)))
+    }
+
+    @Test fun rebufferCanUseABatchedRelayOnlyAfterTheWindowAdvances() = runBlocking {
+        suspend fun check(values: List<Long>, expected: Boolean, expectedDelay: Long) {
+            val samples = values.iterator()
+            var elapsed = 0L
+            assertEquals(expected, RelayStandby.confirm(false, { true }, wait = { elapsed += it }) {
+                RelayStandby.Window(samples.next(), 4)
+            })
+            assertEquals(expectedDelay, elapsed)
+            assertFalse(samples.hasNext())
+        }
+        check(listOf(45L, 45L, 47L), true, 8_500L)
+        check(listOf(45L, 45L, 45L), false, 8_500L)
+        check(listOf(45L, 44L), false, 5_000L)
     }
 
     @Test fun cancellationAndStaleSamplesDoNotPromoteAStandby() = runBlocking {

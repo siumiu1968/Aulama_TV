@@ -25,6 +25,11 @@ internal object RelayStandby {
             .build()
     }
 
+    private val neighbourClient by lazy {
+        client.newBuilder().callTimeout(11_000L, TimeUnit.MILLISECONDS)
+            .readTimeout(11_000L, TimeUnit.MILLISECONDS).build()
+    }
+
     internal data class Window(val sequence: Long, val segments: Int) {
         fun advancedFrom(previous: Window): Boolean =
             segments >= 3 && sequence >= previous.sequence &&
@@ -67,7 +72,9 @@ internal object RelayStandby {
         if (!stillNeeded()) return false
         val newer = read() ?: return false
         if (newer.advancedFrom(first)) return stillNeeded()
-        if (!startup || newer != first) return false
+        // A healthy relay may publish several segments together. During a
+        // rebuffer, one final sample at 8.5 s still precedes the 12 s deadline.
+        if (newer != first) return false
         wait(3_500)
         if (!stillNeeded()) return false
         return read()?.advancedFrom(first) == true && stillNeeded()
@@ -78,12 +85,26 @@ internal object RelayStandby {
     internal suspend fun firstReady(
         candidates: List<AulamaPlaybackCandidate>,
         check: suspend (AulamaPlaybackCandidate) -> Boolean,
-    ): AulamaPlaybackCandidate? = coroutineScope {
+    ): AulamaPlaybackCandidate? {
         val limited = candidates.takeWhile { it.transport == AulamaPlaybackTransport.RELAY }
             .distinctBy { it.id }.take(2)
-        val results = Channel<AulamaPlaybackCandidate?>(limited.size)
-        val jobs = limited.map { candidate ->
-            launch { results.send(candidate.takeIf { check(it) }) }
+        return firstVerified(limited.map { candidate -> suspend { candidate.takeIf { check(it) } } })
+    }
+
+    internal suspend fun <T : Any> firstVerified(checks: List<suspend () -> T?>): T? = coroutineScope {
+        val limited = checks.take(2)
+        val results = Channel<T?>(limited.size)
+        val jobs = limited.map { check ->
+            launch {
+                val result = try {
+                    check()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                results.send(result)
+            }
         }
         try {
             repeat(limited.size) {
@@ -126,6 +147,7 @@ internal object RelayStandby {
 
     suspend fun opening(
         candidate: AulamaPlanCandidate, token: String, userAgent: String, nowMs: () -> Long,
+        neighbour: Boolean = false,
     ): RelayOpening? {
         if (candidate.transport != AulamaPlaybackTransport.RELAY ||
             candidate.authorization != AulamaCandidateAuthorization.BEARER ||
@@ -134,7 +156,7 @@ internal object RelayStandby {
         val request = Request.Builder().url(candidate.url)
             .header("Authorization", "Bearer $token").header("User-Agent", userAgent).build()
         if (!isPlaylistPath(request.url.encodedPath)) return null
-        return fetch(request) { response ->
+        return fetch(request, if (neighbour) neighbourClient else client) { response ->
             if (response.code != 200 || response.header("Set-Cookie") != null) return@fetch null
             val body = response.peekBody(MAX_BYTES)
             val parsed = window(response.body!!.source().readUtf8()) ?: return@fetch null
@@ -162,8 +184,10 @@ internal object RelayStandby {
         return second.takeIf { valid() && it.window?.advancedFrom(first) == true }
     }
 
-    private suspend fun <T> fetch(request: Request, read: (Response) -> T?): T? = suspendCancellableCoroutine { cont ->
-        val call = client.newCall(request)
+    private suspend fun <T> fetch(
+        request: Request, http: okhttp3.OkHttpClient = client, read: (Response) -> T?,
+    ): T? = suspendCancellableCoroutine { cont ->
+        val call = http.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = cont.resume(null)

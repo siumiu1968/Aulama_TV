@@ -11,6 +11,7 @@ import okhttp3.Response
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -75,12 +76,17 @@ internal class LiveSegmentPrefetch(client: OkHttpClient) : EventListener(), Inte
             url.port != request.url.port || url.username.isNotEmpty() || url.password.isNotEmpty()
         ) return
         val call = fetcher.newCall(request.newBuilder().url(url).build())
-        val slot = Pending(next, call)
+        val slot = Pending(next, call, fetcher.dispatcher.executorService)
         pending = slot
         call.enqueue(slot)
     }
 
-    private class Pending(val segment: Segment, val call: Call) : Callback {
+    private class Pending(
+        val segment: Segment,
+        val call: Call,
+        private val cleanup: Executor,
+    ) : Callback {
+        private var discarded = false
         private val started = System.nanoTime()
         private val ready = CountDownLatch(1)
         private var response: Response? = null
@@ -89,19 +95,31 @@ internal class LiveSegmentPrefetch(client: OkHttpClient) : EventListener(), Inte
 
         override fun onFailure(call: Call, e: IOException) = ready.countDown()
 
-        @Synchronized
         override fun onResponse(call: Call, response: Response) {
-            if (call.isCanceled() || response.code != 200 || expired()) response.close()
-            else this.response = response
-            ready.countDown()
+            synchronized(this) {
+                if (!discarded && !call.isCanceled() && response.code == 200 && !expired()) {
+                    this.response = response
+                    ready.countDown()
+                    return
+                }
+                ready.countDown()
+            }
+            response.close()
         }
 
-        @Synchronized
         fun discard() {
-            call.cancel()
-            response?.close()
-            response = null
-            ready.countDown()
+            // pause, seek and channel changes can all invalidate a slot on the UI thread.
+            // Detach immediately. OkHttp may drain an HTTP/1 body even after cancel().
+            val abandoned = synchronized(this) {
+                if (discarded) return
+                discarded = true
+                ready.countDown()
+                response.also { response = null }
+            }
+            cleanup.execute {
+                call.cancel()
+                abandoned?.close()
+            }
         }
 
         fun claim(request: Request): Response? {

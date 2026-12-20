@@ -15,11 +15,19 @@ class LiveVideoStartTest {
 
     @Test fun onlyAConfirmedStuckLivePlaylistSkipsTheLocalSeek() {
         val gate = LiveVideoStart()
-        assertFalse(gate.switchStuckPlaylist(true, true))
+        assertFalse(gate.switchStuckPlaylist(true, true, false))
         gate.update(rendered = true, playing = true)
-        assertFalse(gate.switchStuckPlaylist(false, true))
-        assertFalse(gate.switchStuckPlaylist(true, false))
-        assertTrue(gate.switchStuckPlaylist(true, true))
+        assertFalse(gate.switchStuckPlaylist(false, true, false))
+        assertFalse(gate.switchStuckPlaylist(true, false, false))
+        assertTrue(gate.switchStuckPlaylist(true, true, false))
+    }
+
+    @Test fun aRegressingPlaylistCannotSeekBackThroughPreviouslyPlayedLiveMedia() {
+        val gate = LiveVideoStart()
+        assertFalse(gate.switchStuckPlaylist(true, stuck = false, reset = true))
+        gate.update(rendered = true, playing = true)
+        assertFalse(gate.switchStuckPlaylist(false, stuck = false, reset = true))
+        assertTrue(gate.switchStuckPlaylist(true, stuck = false, reset = true))
     }
 
     @Test fun oneBurstOfAudioCallbacksDoesNotReplaceAPlayingStream() {

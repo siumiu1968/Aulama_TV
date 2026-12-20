@@ -9,6 +9,31 @@ import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackMode
 
 class VideoPlayerFallbackPolicyTest {
+    @Test fun firstTuneKeepsDecoderGraceUnlessTheRelayNeverReturnedAPlaylist() {
+        assertTrue(RelayCheckpoint.INITIAL.applies(false))
+        assertFalse(RelayCheckpoint.INITIAL.applies(true))
+        assertFalse(RelayCheckpoint.INITIAL.applies(null))
+        for (state in listOf(true, false, null)) {
+            assertFalse(RelayCheckpoint.SKIP.applies(state))
+            assertTrue(RelayCheckpoint.RETRY.applies(state))
+        }
+    }
+
+    @Test fun relayRetryMustHaveActiveVideoBeforeDeclaringAMissingPicture() {
+        assertTrue(missingRelayPicture(true, false, 1920, 1080, true))
+        assertFalse(missingRelayPicture(false, false, 1920, 1080, true))
+        assertFalse(missingRelayPicture(true, true, 1920, 1080, true))
+        assertFalse(missingRelayPicture(true, false, 0, 0, true))
+        assertFalse(missingRelayPicture(true, false, 1920, 1080, false))
+    }
+
+    @Test fun failedHandshakeWithAnAlternateRouteSkipsAnotherDecoderTimeout() {
+        assertFalse(shouldTryPlaybackModeFallbackForRoute(
+            ChannelQuality.UHD_4K, IptvPlaybackMode.MEDIA3, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+            2001, backupAvailable = false, transportFailure = true,
+        ))
+    }
+
     @Test fun softwareOverrideIsAppliedOnceAndNeverToUhd() {
         val soft = IptvPlaybackMode.IJK_SOFTWARE
         val hardware = IptvPlaybackMode.IJK

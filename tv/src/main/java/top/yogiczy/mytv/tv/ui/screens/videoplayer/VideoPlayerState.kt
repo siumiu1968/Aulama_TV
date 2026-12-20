@@ -62,14 +62,17 @@ internal fun shouldTryPlaybackModeFallbackForRoute(
     errorCodeName: String,
     errorCode: Int,
     backupAvailable: Boolean = false,
-): Boolean =
-    (quality == ChannelQuality.UHD_4K && currentMode == IptvPlaybackMode.MEDIA3 &&
+    transportFailure: Boolean = false,
+): Boolean {
+    if (transportFailure) return false
+    return (quality == ChannelQuality.UHD_4K && currentMode == IptvPlaybackMode.MEDIA3 &&
         !(backupAvailable && errorCodeName in setOf(
             "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT",
             // Media3 already used its bounded I/O retry before reporting this.
             "ERROR_CODE_IO_BAD_HTTP_STATUS", "ERROR_CODE_IO_UNSPECIFIED",
         ))) ||
         shouldTryPlaybackModeFallback(errorCodeName, errorCode)
+}
 
 internal fun selectPlaybackModeForRoute(
     quality: ChannelQuality,
@@ -134,6 +137,21 @@ internal fun playbackModeFallbackCandidates(
         )
     }
 }
+
+// On the first automatic tune, only interrupt an unanswered playlist request.
+// Once media is arriving, keep the normal grace for the decoder and segments.
+internal enum class RelayCheckpoint {
+    SKIP, INITIAL, RETRY;
+
+    fun applies(playlistReceived: Boolean?): Boolean =
+        this == RETRY || (this == INITIAL && playlistReceived == false)
+}
+
+// A player can report READY and advance the audio clock with no picture.
+// Only use this check while awaiting the first frame of an automatic relay retry.
+internal fun missingRelayPicture(
+    playing: Boolean, buffering: Boolean, width: Int, height: Int, hasBackup: Boolean,
+): Boolean = playing && !buffering && width > 0 && height > 0 && hasBackup
 
 internal fun shouldTryFirstFrameDecoderFallback(
     quality: ChannelQuality?,
@@ -247,6 +265,7 @@ class VideoPlayerState(
     private var ratioHealthJob: Job? = null
     private var playbackHealthWindow: IptvPlaybackHealthWindow =
         IptvPlaybackHealthPolicy.start(0L)
+    private var relayCheckpoint = RelayCheckpoint.SKIP
     private var currentFirstFrameTimeoutMs = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
     private var degradedReported = false
     internal var hasReadyStallBackup: () -> Boolean = { false }
@@ -256,6 +275,13 @@ class VideoPlayerState(
 
     private val supplyMeter = LiveSupplyMeter()
     internal var onLiveSupply: (Double) -> Unit = {}
+    internal var cancelNeighbourWork: () -> Unit = {}
+    internal val queuedLiveMs: Long
+        get() = when (val player = instance) {
+            is Media3VideoPlayer -> player.relayBufferedMs
+            is IJKVideoPlayer -> player.queuedVideoMs
+            else -> -1L
+        }
 
     private fun clearDrain() {
         supplyMeter.reset()
@@ -330,7 +356,7 @@ class VideoPlayerState(
         preferredPlaybackMode: IptvPlaybackMode? = null,
         learnedHealth: IptvRouteHealth? = null,
         firstFrameTimeoutMs: Long = IptvPlaybackHealthPolicy.firstFrameTimeoutMs,
-        boundRelayRetry: Boolean = false,
+        automaticRelay: Boolean = false,
         opening: okhttp3.Interceptor? = null,
         fastHandshakeFallback: Boolean = false,
     ) {
@@ -355,7 +381,12 @@ class VideoPlayerState(
         pausedByUser = false
         playbackGeneration += 1
         currentFirstFrameTimeoutMs = firstFrameTimeoutMs.coerceAtLeast(1_000L)
-        resetPlaybackHealthWindow(boundRelayRetry)
+        relayCheckpoint = when {
+            !automaticRelay -> RelayCheckpoint.SKIP
+            retrying -> RelayCheckpoint.RETRY
+            else -> RelayCheckpoint.INITIAL
+        }
+        resetPlaybackHealthWindow()
         degradedReported = false
         currentRoute = route
         val mode = effectivePlaybackMode(
@@ -386,6 +417,7 @@ class VideoPlayerState(
 
     fun pause() {
         pausedByUser = true
+        cancelNeighbourWork()
         clearDrain()
         standbyJob?.cancel()
         bufferingHealthJob?.cancel()
@@ -394,6 +426,7 @@ class VideoPlayerState(
 
     fun setAppForeground(foreground: Boolean) {
         if (!foreground) {
+            cancelNeighbourWork()
             clearDrain()
             standbyJob?.cancel()
         }
@@ -634,8 +667,10 @@ class VideoPlayerState(
                 IptvDegradationReason.FirstFrameTimeout -> shouldTryFirstFrameDecoderFallback(
                     currentRoute?.quality, metadata.videoWidth, metadata.videoHeight,
                 )
-                // Only a standby verified by watchStandby can preempt a decoder retry.
-                IptvDegradationReason.LongRebuffer -> true
+                // Before 12 s only a progressing standby may interrupt playback.
+                // At the deadline the decoder already proved it can render this
+                // stream. Avoid another full player timeout on the same dry URL.
+                IptvDegradationReason.LongRebuffer -> !hasReadyStallBackup()
                 else -> currentRoute?.quality == ChannelQuality.UHD_4K
             },
         )
@@ -672,7 +707,7 @@ class VideoPlayerState(
         }
     }
 
-    private fun resetPlaybackHealthWindow(boundRelayRetry: Boolean = false) {
+    private fun resetPlaybackHealthWindow() {
         firstFrameHealthJob?.cancel()
         ratioHealthJob?.cancel()
         val generation = playbackGeneration
@@ -681,16 +716,30 @@ class VideoPlayerState(
             watchStandby(generation, startup = true)
             val deadline = currentFirstFrameTimeoutMs
             val checkpoint = IptvPlaybackHealthPolicy.longRebufferTimeoutMs
-            if (boundRelayRetry && deadline > checkpoint) {
+            if (relayCheckpoint != RelayCheckpoint.SKIP && deadline > checkpoint) {
                 delay(checkpoint)
                 if (generation != playbackGeneration || hasRenderedFirstFrame) return@launch
-                if (appInForeground && !degradedReported && !hasTerminalRetry &&
-                    IptvPlaybackHealthPolicy.unresponsiveRelayRetry(
-                        isBuffering, isPlaying, metadata.videoWidth, metadata.videoHeight, hasReadyStallBackup(),
-                    )
+                if (appInForeground && !pausedByUser && !degradedReported && !hasTerminalRetry &&
+                    relayCheckpoint.applies((instance as? Media3VideoPlayer)?.receivedRelayPlaylist)
                 ) {
-                    reportPlaybackDegraded("first-frame-timeout")
-                    return@launch
+                    val backup = hasReadyStallBackup()
+                    val width = metadata.videoWidth
+                    val height = metadata.videoHeight
+                    if (IptvPlaybackHealthPolicy.unresponsiveRelayRetry(
+                            isBuffering, isPlaying, width, height, backup,
+                        )
+                    ) {
+                        reportPlaybackDegraded("first-frame-timeout")
+                        return@launch
+                    }
+                    if (relayCheckpoint == RelayCheckpoint.RETRY &&
+                        missingRelayPicture(isPlaying, isBuffering, width, height, backup)
+                    ) {
+                        // Keep one compatibility-decoder attempt for real video
+                        // failures, with this same checkpoint on the next engine.
+                        reportHealthDegradation(IptvDegradationReason.FirstFrameTimeout)
+                        return@launch
+                    }
                 }
                 delay(deadline - checkpoint)
             } else delay(deadline)
@@ -963,6 +1012,7 @@ class VideoPlayerState(
                     errorCodeName = ex.errorCodeName,
                     errorCode = ex.errorCode,
                     backupAvailable = hasReadyStallBackup(),
+                    transportFailure = ex.transportFailure,
                 ) &&
                 tryPlaybackModeFallback()
             ) {
@@ -990,6 +1040,7 @@ class VideoPlayerState(
         source.onBuffering {
             if (!acceptsSourceCallback()) return@onBuffering
             isBuffering = it
+            if (it && hasRenderedFirstFrame) cancelNeighbourWork()
             supplyMeter.buffering(SystemClock.elapsedRealtime(), it)
             updateContinuousHealth()
             if (it) error = null
@@ -1049,12 +1100,18 @@ class VideoPlayerState(
             if (appInForeground && hasRenderedFirstFrame && !degradedReported &&
                 (isPlaying || isBuffering) && liveOffsetTargetMs == null
             ) {
-                val queued = when (source) {
-                    is Media3VideoPlayer -> source.relayBufferedMs
-                    is IJKVideoPlayer -> source.queuedVideoMs
-                    else -> -1L
+                val queued = queuedLiveMs
+                val tick = SystemClock.elapsedRealtime()
+                supplyMeter.sample(tick, queued, isBuffering)?.let(onLiveSupply)
+                if (isBuffering && !isPlaying && !pausedByUser && queued in 0L..2_999L) {
+                    val since = System.currentTimeMillis() - IptvPlaybackHealthPolicy.stallWindowMs
+                    if (supplyMeter.starvedAgain(tick, playbackHealthWindow.stallTimestampsMs.count { it >= since }) &&
+                        hasReadyStallBackup()
+                    ) {
+                        reportPlaybackDegraded("long-rebuffer")
+                        return@onCurrentPositionChanged
+                    }
                 }
-                supplyMeter.sample(SystemClock.elapsedRealtime(), queued, isBuffering)?.let(onLiveSupply)
             } else supplyMeter.reset()
             if (source is Media3VideoPlayer && currentRoute?.relayHls == true && appInForeground &&
                 hasRenderedFirstFrame && isPlaying && !isBuffering && !degradedReported
@@ -1100,6 +1157,8 @@ class VideoPlayerState(
         hasReadyStallBackup = { false }
         clearDrain()
         onRelayDrain = { _, _ -> }
+        cancelNeighbourWork()
+        cancelNeighbourWork = {}
         onLiveSupply = {}
         confirmRelayStandby = { false }
         standbyJob?.cancel()

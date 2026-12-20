@@ -9,8 +9,16 @@ internal class LiveSupplyMeter {
     private var midpointMs: Long? = null
     private var stalledMs = 0L
     private var stallStart = -1L
+    private var severeShortageAt: Long? = null
+
+    // Act only during a second real interruption. A bursty link may refill
+    // between samples, so an old shortage never interrupts playing video.
+    fun starvedAgain(now: Long, recentStalls: Int): Boolean =
+        recentStalls >= 2 && stallStart >= 0L && now - stallStart >= 1_500L &&
+            severeShortageAt?.let { now - it in 0L..12_000L } == true
 
     fun reset() {
+        severeShortageAt = null
         start = -1L
         midpointMs = null
         stalledMs = 0L
@@ -52,6 +60,7 @@ internal class LiveSupplyMeter {
         start = now
         queuedAtStart = queuedMs
         buffering(now, stalled)
+        if (starved && blocked >= 6_000L && ratio >= 0 && ratio < 0.6) severeShortageAt = now
         return when {
             received < 0L -> null
             starved && ratio < 0.85 -> ratio

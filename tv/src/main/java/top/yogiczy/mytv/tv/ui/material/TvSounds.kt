@@ -23,6 +23,8 @@ internal class TvSounds(context: Context) {
     private val opening: Int
     private val focus: Int
     private val select: Int
+    // A new launcher Activity can reuse the same process. Gate the cue per opening.
+    private var openingClaimed = false
     private var pendingOpening = 0L
     private var moveUntil = 0L
     private var lastMove = 0L
@@ -45,7 +47,7 @@ internal class TvSounds(context: Context) {
         if (openingClaimed) return
         openingClaimed = true
         if (!Configs.appOpeningSound) return
-        pendingOpening = SystemClock.uptimeMillis() + 450L
+        pendingOpening = SystemClock.uptimeMillis() + 900L
         playOpeningIfReady()
     }
 
@@ -93,10 +95,5 @@ internal class TvSounds(context: Context) {
         released = true
         pool.setOnLoadCompleteListener(null)
         pool.release()
-    }
-
-    private companion object {
-        // An Activity recreation or a trip back from Settings is not a new app launch.
-        var openingClaimed = false
     }
 }

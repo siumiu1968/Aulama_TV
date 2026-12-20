@@ -10,6 +10,24 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun legacyInputsRequireAProvenRelayAndNeverAcceptEmbeddedCredentials() {
+        assertTrue(eligibleRelayInput("https://example.test/a", false))
+        assertTrue(eligibleRelayInput("http://example.test/a", true))
+        assertFalse(eligibleRelayInput("http://example.test/a", false))
+        assertFalse(eligibleRelayInput("https://user@example.test/a", true))
+        assertFalse(eligibleRelayInput("file:///tmp/playlist", true))
+    }
+
+    @Test fun neighboursYieldToPlaybackAndMeteredConnections() {
+        assertTrue(canWarmNeighbours(5_000, false, true, false))
+        for (buffer in listOf(-1L, 0L, 4_999L, Long.MAX_VALUE)) {
+            assertFalse(canWarmNeighbours(buffer, false, true, false))
+        }
+        assertFalse(canWarmNeighbours(12_000, true, true, false))
+        assertFalse(canWarmNeighbours(12_000, false, false, false))
+        assertFalse(canWarmNeighbours(12_000, false, true, true))
+    }
+
     @Test fun automaticRelayCanRecoverToAnotherSourceAfterFinalTransport() {
         assertTrue(hasAutomaticStallAlternative("auto", false, 60_000L, null, true))
         assertFalse(hasAutomaticStallAlternative("hk_relay", false, 0L, null, true))

@@ -181,13 +181,15 @@ internal class AulamaAccountManager(
         var opening: RelayOpening? = null
     }
 
-    internal suspend fun prepareOpening(plan: PreparedPlan, id: String, userAgent: String): RelayOpening? {
+    internal suspend fun prepareOpening(
+        plan: PreparedPlan, id: String, userAgent: String, neighbour: Boolean = false,
+    ): RelayOpening? {
         val candidate = plan.candidates.firstOrNull { it.id == id } ?: return null
         val token = tokenMutex.withLock {
             accessToken?.takeIf { plan.session === _state.value && isSuperAdmin() &&
                 nowMs() + ACCESS_TOKEN_EARLY_REFRESH_MS < accessTokenExpiresAtMs }
         } ?: return null
-        return RelayStandby.opening(candidate, token, userAgent, nowMs)
+        return RelayStandby.opening(candidate, token, userAgent, nowMs, neighbour)
     }
 
     internal suspend fun prepareRelayPlan(url: String, referrer: String?, userAgent: String?): PreparedPlan? {

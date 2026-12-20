@@ -229,7 +229,11 @@ abstract class VideoPlayer(
         onPlaybackDegradedListeners.add(listener)
     }
 
-    data class PlaybackException(val errorCodeName: String, val errorCode: Int) :
+    data class PlaybackException(
+        val errorCodeName: String,
+        val errorCode: Int,
+        val transportFailure: Boolean = false,
+    ) :
         Exception(errorCodeName) {
         companion object {
             val UNSUPPORTED_TYPE = PlaybackException("UNSUPPORTED_TYPE", 10002)

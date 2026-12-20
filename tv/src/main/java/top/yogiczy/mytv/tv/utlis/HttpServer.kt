@@ -260,7 +260,7 @@ object HttpServer : Loggable() {
         Configs.debugShowVideoPlayerMetadata = configs.debugShowVideoPlayerMetadata
         Configs.debugShowLayoutGrids = configs.debugShowLayoutGrids
         Configs.iptvLastChannelIdx = configs.iptvLastChannelIdx
-        Configs.iptvChannelChangeFlip = configs.iptvChannelChangeFlip
+        configs.iptvChannelChangeFlip?.let { Configs.iptvChannelChangeFlip = it }
         Configs.iptvSourceCurrent = configs.iptvSourceCurrent
         Configs.iptvSourceList = configs.iptvSourceList
         Configs.iptvSourceCacheTime = configs.iptvSourceCacheTime
@@ -281,7 +281,7 @@ object HttpServer : Loggable() {
         Configs.epgChannelReserveList = configs.epgChannelReserveList
         Configs.uiShowEpgProgrammeProgress = configs.uiShowEpgProgrammeProgress
         Configs.uiShowEpgProgrammePermanentProgress = configs.uiShowEpgProgrammePermanentProgress
-        Configs.uiShowChannelLogo = configs.uiShowChannelLogo
+        configs.uiShowChannelLogo?.let { Configs.uiShowChannelLogo = it }
         Configs.uiUseClassicPanelScreen = configs.uiUseClassicPanelScreen
         Configs.uiDensityScaleRatio = configs.uiDensityScaleRatio
         Configs.uiFontScaleRatio = configs.uiFontScaleRatio
@@ -380,7 +380,7 @@ private data class AllSettings(
     val debugShowVideoPlayerMetadata: Boolean = false,
     val debugShowLayoutGrids: Boolean = false,
     val iptvLastChannelIdx: Int = 0,
-    val iptvChannelChangeFlip: Boolean = false,
+    val iptvChannelChangeFlip: Boolean? = null,
     val iptvSourceCurrent: IptvSource = IptvSource(),
     val iptvSourceList: IptvSourceList = IptvSourceList(),
     val iptvSourceCacheTime: Long = 0,
@@ -399,7 +399,7 @@ private data class AllSettings(
     val epgChannelReserveList: EpgProgrammeReserveList = EpgProgrammeReserveList(),
     val uiShowEpgProgrammeProgress: Boolean = false,
     val uiShowEpgProgrammePermanentProgress: Boolean = false,
-    val uiShowChannelLogo: Boolean = false,
+    val uiShowChannelLogo: Boolean? = null,
     val uiUseClassicPanelScreen: Boolean = false,
     val uiDensityScaleRatio: Float = 0f,
     val uiFontScaleRatio: Float = 1f,

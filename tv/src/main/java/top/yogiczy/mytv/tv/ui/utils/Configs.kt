@@ -211,7 +211,7 @@ object Configs {
 
     /** 換台反轉 */
     var iptvChannelChangeFlip: Boolean
-        get() = SP.getBoolean(KEY.IPTV_CHANNEL_CHANGE_FLIP.name, true)
+        get() = SP.getBoolean(KEY.IPTV_CHANNEL_CHANGE_FLIP.name, false)
         set(value) = SP.putBoolean(KEY.IPTV_CHANNEL_CHANGE_FLIP.name, value)
 
     /** 當前直播源 */

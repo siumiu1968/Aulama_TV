@@ -63,17 +63,17 @@ import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
 
-// Only a direct, automatic first pass with a backup opts in. Let one transient
-// handshake close recover, then return control to normal route selection.
+internal fun startupHandshakeFailed(error: Throwable, rendered: Boolean): Boolean =
+    !rendered && generateSequence(error) { it.cause }.take(10).any { it is SSLHandshakeException }
+
+// Let one transient handshake close recover before returning to route selection.
 internal fun startupHandshakeDelayMs(error: Throwable, count: Int, rendered: Boolean): Long? {
-    if (rendered || generateSequence(error) { it.cause }.take(10).none { it is SSLHandshakeException }) {
-        return null
-    }
+    if (!startupHandshakeFailed(error, rendered)) return null
     return if (count == 1) 200L else C.TIME_UNSET
 }
 
 @OptIn(UnstableApi::class)
-private class StartupHlsPolicy : DefaultLoadErrorHandlingPolicy() {
+private class StartupHandshakePolicy : DefaultLoadErrorHandlingPolicy() {
     @Volatile var rendered = false
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
@@ -162,9 +162,9 @@ internal class LiveVideoStart {
         return true
     }
 
-    // A confirmed frozen playlist has already exhausted its grace period.
-    // Never seek back through its old tail while waiting for a fresh probe.
-    fun switchStuckPlaylist(live: Boolean, stuck: Boolean): Boolean = started && live && stuck
+    // A stalled or regressed live window must not replay its old tail on a local seek.
+    fun switchStuckPlaylist(live: Boolean, stuck: Boolean, reset: Boolean): Boolean =
+        started && live && (stuck || reset)
 
     fun update(rendered: Boolean, playing: Boolean): Boolean {
         picture = picture || rendered
@@ -251,7 +251,7 @@ class Media3VideoPlayer(
     private val mediaHttpClient by lazy { playbackClient(OkHttp.client.newBuilder()) }
     internal var opening: okhttp3.Interceptor? = null
     internal var fastHandshakeFallback = false
-    private val startupPolicy = StartupHlsPolicy()
+    private val startupPolicy = StartupHandshakePolicy()
     private val relayHttpClient by lazy {
         playbackClient(StrictAulamaHttpClient.relayBuilder().apply { opening?.let { addInterceptor(it) } })
     }
@@ -421,8 +421,13 @@ class Media3VideoPlayer(
             }
 
             C.CONTENT_TYPE_OTHER -> {
-                ProgressiveMediaSource.Factory(dataSourceFactory, resilientExtractorsFactory)
-                    .createMediaSource(mediaItem)
+                val factory = ProgressiveMediaSource.Factory(dataSourceFactory, resilientExtractorsFactory)
+                // Extensionless live endpoints can fail during a redirect before
+                // Media3 has enough bytes to identify the actual container.
+                if (fastHandshakeFallback && !route.relayHls) {
+                    factory.setLoadErrorHandlingPolicy(startupPolicy)
+                }
+                factory.createMediaSource(mediaItem)
             }
 
             else -> {
@@ -461,6 +466,7 @@ class Media3VideoPlayer(
     private fun prepareInternal(route: ChannelRoute, contentType: Int? = null) {
         liveBuffer.reset()
         liveStart = LiveVideoStart()
+        startupPolicy.rendered = false
         startedLive = false
         playbackHealthJob?.cancel()
         playbackHealthReported = false
@@ -503,9 +509,17 @@ class Media3VideoPlayer(
         override fun onPlayerError(ex: androidx.media3.common.PlaybackException) {
             log.e("onPlayerError", ex)
 
+            // No video reached the decoder. Avoid another full engine timeout on the
+            // same failed handshake when another source or transport is available.
+            if (fastHandshakeFallback && startupHandshakeFailed(ex, liveStart.started)) {
+                triggerError(PlaybackException(ex.errorCodeName, ex.errorCode, transportFailure = true))
+                return
+            }
+
             if (liveStart.switchStuckPlaylist(
                     live = startedLive && canStartPlayback && videoPlayer.playWhenReady,
                     stuck = ex.cause is HlsPlaylistTracker.PlaylistStuckException,
+                    reset = ex.cause is HlsPlaylistTracker.PlaylistResetException,
                 )
             ) {
                 triggerPlaybackDegraded("playlist-stuck")

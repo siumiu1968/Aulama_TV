@@ -14,6 +14,19 @@ class LiveSupplyMeterTest {
         assertEquals(0.5, meter.sample(12000, 0, false)!!, 0.001)
     }
 
+    @Test fun severeSupplyLossNeedsASecondSustainedStallAndExpires() {
+        for (t in 0..12) meter.sample(t * 1000L, 0L, t in 2..7)
+        assertFalse(meter.starvedAgain(12_000L, 2))
+        meter.buffering(13_000L, true)
+        assertFalse(meter.starvedAgain(14_499L, 2))
+        assertFalse(meter.starvedAgain(15_000L, 1))
+        assertTrue(meter.starvedAgain(15_000L, 2))
+        assertFalse(meter.starvedAgain(24_001L, 2))
+        meter.reset()
+        meter.buffering(13_000L, true)
+        assertFalse(meter.starvedAgain(15_000L, 2))
+    }
+
     @Test fun bufferCanHideASustainedShortage() {
         for (t in 0..23) assertNull(meter.sample(t * 1000L, 13_000L - t * 500, false))
         assertEquals(0.5, meter.sample(24000, 1000, false)!!, 0.001)
