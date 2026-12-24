@@ -4,11 +4,54 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.yogiczy.mytv.tv.ui.utils.IptvDegradationReason
+import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackHealthPolicy
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackMode
 
 class VideoPlayerFallbackPolicyTest {
+    @Test fun aRecoveredLiveStreamIsNotInterruptedByTheMinuteCheck() {
+        val policy = IptvPlaybackHealthPolicy
+        var window = policy.onFirstFrame(policy.start(0), 0)
+        for ((start, end) in listOf(4_222L to 14_931L, 40_075L to 45_494L)) {
+            window = policy.onBuffering(window, true, start)
+            window = policy.onBuffering(window, false, end)
+        }
+        val ratio = requireNotNull(policy.evaluate(window, 60_000L))
+        assertTrue(ratio is IptvDegradationReason.ExcessiveBuffering)
+        assertFalse(shouldActOnPlaybackHealth(ratio, false) { error("already recovered") })
+        val stalled = policy.onBuffering(window, true, 62_000L)
+        val repeated = requireNotNull(policy.evaluate(stalled, 62_000L))
+        assertTrue(shouldActOnPlaybackHealth(repeated, true) { true })
+        assertFalse(shouldActOnPlaybackHealth(repeated, true) { false })
+        val hard = requireNotNull(policy.evaluate(stalled, 74_000L))
+        assertTrue(shouldActOnPlaybackHealth(hard, true) { false })
+    }
+
+    @Test fun exhaustedLiveQueueUsesRemainingTransportBeforeReopeningDecoder() {
+        for (queued in listOf(0L, 500L)) {
+            assertTrue(preferStallTransport("long-rebuffer", queued, { true }) { false })
+            assertFalse(preferStallTransport("long-rebuffer", queued, { false }) { false })
+        }
+        for (queued in listOf(-1L, 501L, 4_000L)) {
+            assertFalse(preferStallTransport("long-rebuffer", queued, { true }) { false })
+        }
+        assertFalse(preferStallTransport("audio-underrun", 0L, { true }) { false })
+    }
+
+    @Test fun expiredWindowAndHttpFailureAreNotDecoderFailures() {
+        for (error in listOf("ERROR_CODE_BEHIND_LIVE_WINDOW", "ERROR_CODE_IO_BAD_HTTP_STATUS")) {
+            assertFalse(shouldTryPlaybackModeFallbackForRoute(
+                ChannelQuality.UHD_4K, IptvPlaybackMode.MEDIA3, error, 0, backupAvailable = true,
+            ))
+        }
+        assertTrue(shouldTryPlaybackModeFallbackForRoute(
+            ChannelQuality.UHD_4K, IptvPlaybackMode.MEDIA3, "ERROR_CODE_DECODING_FAILED", 4003,
+            backupAvailable = true,
+        ))
+    }
+
     @Test fun nowRefreshSurvivesLearnedSoftwareModeAndSkipsIncompatibleFallbacks() {
         for (mode in IptvPlaybackMode.entries) {
             assertEquals(IptvPlaybackMode.MEDIA3, selectPlaybackModeForRoute(

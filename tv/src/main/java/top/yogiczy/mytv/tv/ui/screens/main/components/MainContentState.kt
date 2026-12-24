@@ -43,7 +43,6 @@ import top.yogiczy.mytv.core.data.utils.Loggable
 import top.yogiczy.mytv.tv.ui.material.Snackbar
 import top.yogiczy.mytv.tv.ui.screens.settings.SettingsViewModel
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.VideoPlayerState
-import top.yogiczy.mytv.tv.ui.screens.videoplayer.preferStallTransport
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.rememberVideoPlayerState
 import top.yogiczy.mytv.tv.ui.utils.IptvDisplayCapabilities
 import top.yogiczy.mytv.tv.ui.utils.IptvDegradationReason
@@ -487,6 +486,13 @@ class MainContentState(
                 )
         }
 
+        // Once live delivery has actually failed, a regional preference still
+        // allows the remaining transports of the same source. A stale direct
+        // probe must not force another decoder timeout on an empty stream.
+        videoPlayerState.hasLiveFallback = {
+            _currentPlaybackEpgProgramme == null && activeNetworkScope == currentIptvNetworkScope(context) &&
+                (nextAllowedTransport() != null || (!isManualRoute && recoveryIndices().isNotEmpty()))
+        }
         videoPlayerState.cancelNeighbourWork = ::cancelNeighbours
         // During startup and recovery, use one of the two manifest checks
         // for an independent feed rather than racing only regional mirrors.
@@ -611,7 +617,7 @@ class MainContentState(
                 }
             }
             finishCurrentWatchSession()
-            val useBackup = preferStallTransport(reason, videoPlayerState.hasReadyStallBackup)
+            val useBackup = videoPlayerState.preferBackupForStall(reason)
             if (mustRecover) startRoutePreflight()
             val shouldReload = shouldReloadCurrentCandidate(
                 reason, videoPlayerState.hasTriedAlternatePlaybackMode,

@@ -66,7 +66,7 @@ internal fun shouldTryPlaybackModeFallbackForRoute(
     backupAvailable: Boolean = false,
     transportFailure: Boolean = false,
 ): Boolean {
-    if (transportFailure) return false
+    if (transportFailure || errorCodeName == "ERROR_CODE_BEHIND_LIVE_WINDOW") return false
     return (quality == ChannelQuality.UHD_4K && currentMode == IptvPlaybackMode.MEDIA3 &&
         !(backupAvailable && errorCodeName in setOf(
             "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT",
@@ -169,11 +169,29 @@ internal fun shouldTryFirstFrameDecoderFallback(
     recoveringLive: Boolean = false,
 ): Boolean = (quality == ChannelQuality.UHD_4K && !recoveringLive) || (videoWidth > 0 && videoHeight > 0)
 
-// Three audio starvation episodes on an already playing stream can be a
-// delivery fault. Use an eligible automatic backup before retrying the same
-// URL with a different decoder. Keep decoder recovery for pinned routes.
-internal fun preferStallTransport(reason: String, available: () -> Boolean): Boolean =
-    (reason == "audio-underrun" || reason == "long-rebuffer") && available()
+// The periodic ratio check can fire long after the last stall ended. History
+// is still recorded, but must not interrupt a recovered broadcast or reset
+// the running long-rebuffer watchdog when no standby is ready.
+internal fun shouldActOnPlaybackHealth(
+    reason: IptvDegradationReason, buffering: Boolean, backupReady: () -> Boolean,
+): Boolean = when (reason) {
+    IptvDegradationReason.RepeatedStalls,
+    is IptvDegradationReason.ExcessiveBuffering -> buffering && backupReady()
+    else -> true
+}
+
+// Do not relax the verified-standby checks for early interventions. After
+// the full timeout, an empty queue can also use an untried live alternative.
+internal fun preferStallTransport(
+    reason: String,
+    queuedMs: Long = -1L,
+    fallback: () -> Boolean = { false },
+    available: () -> Boolean,
+): Boolean = when (reason) {
+    "long-rebuffer" -> available() || (queuedMs in 0L..500L && fallback())
+    "audio-underrun" -> available()
+    else -> false
+}
 
 internal fun shouldTryPlaybackModeFallbackForDegradation(reason: String): Boolean = reason !in setOf(
     "playlist-stuck",
@@ -287,6 +305,13 @@ class VideoPlayerState(
     private var currentFirstFrameTimeoutMs = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
     private var degradedReported = false
     internal var hasReadyStallBackup: () -> Boolean = { false }
+    internal var hasLiveFallback: () -> Boolean = { false }
+    internal fun preferBackupForStall(reason: String): Boolean = preferStallTransport(
+        reason,
+        queuedMs = if (reason == "long-rebuffer" && hasRenderedFirstFrame) queuedLiveMs else -1L,
+        fallback = hasLiveFallback,
+        available = hasReadyStallBackup,
+    )
     internal var confirmRelayStandby: suspend (Boolean) -> Boolean = { false }
     private var standbyJob: Job? = null
     internal var onRelayDrain: (RelayDrainMonitor.Action, Long) -> Unit = { _, _ -> }
@@ -677,7 +702,7 @@ class VideoPlayerState(
         if (
             allowPlaybackModeFallback && !stalledPlaylist &&
             attemptedPlaybackModes.size == 1 &&
-            !preferStallTransport(reason, hasReadyStallBackup) &&
+            !preferBackupForStall(reason) &&
             tryPlaybackModeFallback()
         ) return
         if (reason == "playlist-stuck" || reason == "long-rebuffer") {
@@ -695,6 +720,7 @@ class VideoPlayerState(
 
     private fun reportHealthDegradation(reason: IptvDegradationReason) {
         if (hasRenderedFirstFrame && (pausedByUser || !appInForeground)) return
+        if (!shouldActOnPlaybackHealth(reason, isBuffering, hasReadyStallBackup)) return
         reportPlaybackDegraded(
             reason = IptvPlaybackHealthPolicy.reasonCode(reason),
             allowPlaybackModeFallback = when (reason) {
@@ -706,7 +732,10 @@ class VideoPlayerState(
                 // At the deadline the decoder already proved it can render this
                 // stream. Avoid another full player timeout on the same dry URL.
                 IptvDegradationReason.LongRebuffer -> true
-                else -> currentRoute?.quality == ChannelQuality.UHD_4K
+                // A third short stall or an excessive buffering ratio is
+                // delivery evidence, even for UHD. Keep the soft-switch rules.
+                IptvDegradationReason.RepeatedStalls,
+                is IptvDegradationReason.ExcessiveBuffering -> false
             },
         )
     }
@@ -1053,7 +1082,7 @@ class VideoPlayerState(
                     currentMode = playbackMode,
                     errorCodeName = ex.errorCodeName,
                     errorCode = ex.errorCode,
-                    backupAvailable = hasReadyStallBackup(),
+                    backupAvailable = hasReadyStallBackup() || hasLiveFallback(),
                     transportFailure = ex.transportFailure,
                 ) &&
                 tryPlaybackModeFallback()
@@ -1197,6 +1226,7 @@ class VideoPlayerState(
         onErrorListeners.clear()
         onInterruptListeners.clear()
         hasReadyStallBackup = { false }
+        hasLiveFallback = { false }
         clearDrain()
         onRelayDrain = { _, _ -> }
         cancelNeighbourWork()
