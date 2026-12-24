@@ -226,6 +226,7 @@ private data class InterruptedLive(
     var candidate: AulamaPlaybackCandidate,
     val owner: String?,
     val guard: LivePlaylistGuard,
+    val reason: String,
     var notified: LiveEdge? = null,
 )
 
@@ -238,6 +239,12 @@ private data class LiveReturn(
 internal fun prepareCompetingRelay(
     relay: Boolean, automatic: Boolean, terminal: Boolean,
 ): Boolean = relay && automatic && !terminal
+
+// A new playlist proves recovery from a frozen manifest, but says nothing
+// about a slow segment download. Let the backup finish before returning to
+// a starved feed. Keep polling for either failure once backups are exhausted.
+internal fun canPollInterruptedFeed(reason: String, terminal: Boolean): Boolean =
+    terminal || reason == "playlist-stuck"
 
 internal fun liveReturnDelayMs(round: Int): Long = when {
     round < 30 -> 1_000L
@@ -612,8 +619,9 @@ class MainContentState(
                 val guard = liveGuards[feed]
                 val candidate = currentPlaybackCandidate()
                 if (guard?.hasFailure == true && candidate != null) {
-                    interruptedLive[feed] = InterruptedLive(_currentChannelUrlIdx, candidate, transportOwner, guard)
-                    watchLiveReturn()
+                    interruptedLive[feed] = InterruptedLive(_currentChannelUrlIdx, candidate, transportOwner, guard, reason)
+                    // Do not let an earlier frozen feed preempt this handoff either.
+                    if (canPollInterruptedFeed(reason, terminal = false)) watchLiveReturn()
                 }
             }
             finishCurrentWatchSession()
@@ -1286,7 +1294,7 @@ class MainContentState(
                 if (!awaitPlaybackForeground(generation, channel) || !valid()) return null
                 val target = lane[round % lane.size]
                 round++
-                if (!allowed(target)) continue
+                if (!canPollInterruptedFeed(target.reason, videoPlayerState.hasTerminalRetry) || !allowed(target)) continue
                 val route = channel.routes[target.index]
                 val edge = if (target.candidate.transport == AulamaPlaybackTransport.RELAY) {
                     val probe = if (route.url == NOW_NEWS_ENTRY) {

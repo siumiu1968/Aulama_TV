@@ -21,11 +21,14 @@ class VideoPlayerFallbackPolicyTest {
         val ratio = requireNotNull(policy.evaluate(window, 60_000L))
         assertTrue(ratio is IptvDegradationReason.ExcessiveBuffering)
         assertFalse(shouldActOnPlaybackHealth(ratio, false) { error("already recovered") })
-        val stalled = policy.onBuffering(window, true, 62_000L)
-        val repeated = requireNotNull(policy.evaluate(stalled, 62_000L))
+        val stalled = policy.onBuffering(window, true, 48_000L)
+        val repeated = requireNotNull(policy.evaluate(stalled, 48_000L))
+        assertEquals(IptvDegradationReason.RepeatedStalls, repeated)
         assertTrue(shouldActOnPlaybackHealth(repeated, true) { true })
         assertFalse(shouldActOnPlaybackHealth(repeated, true) { false })
-        val hard = requireNotNull(policy.evaluate(stalled, 74_000L))
+        assertFalse(shouldActOnPlaybackHealth(repeated, false) { true })
+        val hard = requireNotNull(policy.evaluate(stalled, 60_000L))
+        assertEquals(IptvDegradationReason.LongRebuffer, hard)
         assertTrue(shouldActOnPlaybackHealth(hard, true) { false })
     }
 
