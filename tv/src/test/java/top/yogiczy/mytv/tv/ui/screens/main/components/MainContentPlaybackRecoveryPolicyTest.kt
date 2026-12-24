@@ -10,6 +10,13 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun advancingManifestCannotCancelBackupAfterSegmentStarvation() {
+        assertFalse(canPollInterruptedFeed("long-rebuffer", terminal = false))
+        assertTrue(canPollInterruptedFeed("long-rebuffer", terminal = true))
+        assertTrue(canPollInterruptedFeed("playlist-stuck", terminal = false))
+        assertTrue(canPollInterruptedFeed("playlist-stuck", terminal = true))
+    }
+
     @Test fun recoveredRelayPreparesInParallelOnlyWhileAutomaticBackupIsStillTrying() {
         assertTrue(prepareCompetingRelay(relay = true, automatic = true, terminal = false))
         assertFalse(prepareCompetingRelay(relay = false, automatic = true, terminal = false))
