@@ -310,6 +310,7 @@ class Media3VideoPlayer(
     internal var opening: okhttp3.Interceptor? = null
     internal var fastHandshakeFallback = false
     internal var useLiveReserve = false
+    internal var bufferBatchedRelay = false
     internal var liveGuard: LivePlaylistGuard? = null
     private var liveParser: LivePlaylistParser? = null
     internal fun markFailedWindow() { if (startedLive) liveParser?.markFailed() }
@@ -490,8 +491,9 @@ class Media3VideoPlayer(
                 }
                 val hls = factory.createMediaSource(mediaItem)
                 val recovery = liveParser?.opening?.takeIf { liveGuard?.recovering == true }
-                if ((useLiveReserve || recovery != null) && liveOffsetTargetMs == null) {
-                    ReservedLiveSource(hls, lowRam, recovery).also { reserveSource = it }
+                if ((useLiveReserve || bufferBatchedRelay || recovery != null) && liveOffsetTargetMs == null) {
+                    ReservedLiveSource(hls, lowRam, recovery, batchOnly = !useLiveReserve)
+                        .also { reserveSource = it }
                 } else hls
             }
 
@@ -606,6 +608,7 @@ class Media3VideoPlayer(
                 retryAtNormalOffset(reserveSource?.extended == true, liveStart.started, status)
             ) {
                 useLiveReserve = false
+                bufferBatchedRelay = false
                 opening = null
                 log.d("TVTune expired reserve, retrying current source at normal offset")
                 prepareInternal(route, C.CONTENT_TYPE_HLS)

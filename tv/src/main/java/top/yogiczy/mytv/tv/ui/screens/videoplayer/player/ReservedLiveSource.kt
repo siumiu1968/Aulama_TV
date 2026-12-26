@@ -13,9 +13,18 @@ import androidx.media3.exoplayer.source.WrappingMediaSource
 // playlist risks an expired URL between loading the list and loading the media.
 internal fun reserveStartUs(
     durationUs: Long, defaultUs: Long, segmentStarts: List<Long>, lowRam: Boolean = false,
+    batchOnly: Boolean = false,
 ): Long? {
     if (durationUs !in 1L..86_400_000_000L || defaultUs !in 1L..durationUs) return null
-    val target = if (lowRam) 20_000_000L else 30_000_000L
+    // Ordinary relays keep 16 entries. The batched remuxer publishes up
+    // to 30 in groups, sometimes 16 s apart. Use the wider window only
+    // when it already exists. Never wait for an extra segment on tune.
+    if (batchOnly && (segmentStarts.size <= 16 || durationUs < 32_000_000L)) return null
+    val target = when {
+        lowRam -> 20_000_000L
+        batchOnly -> 24_000_000L
+        else -> 30_000_000L
+    }
     val earliest = maxOf(8_000_000L, durationUs - target)
     return segmentStarts.asSequence().drop(2).firstOrNull { it >= earliest }
         ?.takeIf { it <= defaultUs - 2_000_000L }
@@ -44,6 +53,7 @@ internal fun resumeStartUs(
 @OptIn(UnstableApi::class)
 internal class ReservedLiveSource(
     child: MediaSource, private val lowRam: Boolean, private val recovery: LiveOpening? = null,
+    private val batchOnly: Boolean = false,
 ) : WrappingMediaSource(child) {
     @Volatile var extended = false
         private set
@@ -66,13 +76,17 @@ internal class ReservedLiveSource(
                 }
             })
         }
+        // A recovery may lack comparable timing information. Never move
+        // backwards to build a reserve during an interrupted programme.
+        if (recovery != null) return super.onChildSourceInfoRefreshed(newTimeline)
         val config = window.liveConfiguration
         if (playlist == null || !window.isDynamic || playlist.hasEndTag ||
             playlist.startOffsetUs != C.TIME_UNSET || playlist.segments.size !in 3..120 ||
             config == null || config.targetOffsetMs !in 1L..29_999L
         ) return super.onChildSourceInfoRefreshed(newTimeline)
         val start = reserveStartUs(
-            playlist.durationUs, window.defaultPositionUs, playlist.segments.map { it.relativeStartTimeUs }, lowRam,
+            playlist.durationUs, window.defaultPositionUs, playlist.segments.map { it.relativeStartTimeUs },
+            lowRam, batchOnly,
         ) ?: return super.onChildSourceInfoRefreshed(newTimeline)
         extended = true
         val shift = window.defaultPositionUs - start

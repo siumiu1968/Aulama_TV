@@ -36,6 +36,20 @@ class Media3LiveOffsetPolicyTest {
     }
 
     @Test
+    fun batchedRelayUsesOnlyAlreadyPublishedSegmentsAndLeavesShortWindowsUntouched() {
+        fun start(count: Int, lowRam: Boolean = false, default: Long = count * 2L - 14L) =
+            reserveStartUs(count * 2_000_000L, default * 1_000_000L,
+                (0 until count).map { it * 2_000_000L }, lowRam, batchOnly = true)
+        assertNull(start(3))
+        assertNull(start(16))
+        assertEquals(10_000_000L, start(17))
+        assertEquals(36_000_000L, start(30))
+        assertEquals(40_000_000L, start(30, lowRam = true))
+        assertNull(start(30, default = 36))
+        assertNull(start(30, default = 30))
+    }
+
+    @Test
     fun nowProxyUsesThreePublishedSegmentsWithoutOverridingCaptionsOrDirectPlayback() {
         assertEquals(30_000L, liveTargetForPlayback(true, null, nowNewsProxy = true))
         assertEquals(8_000L, liveTargetForPlayback(true, 8_000L, nowNewsProxy = true))

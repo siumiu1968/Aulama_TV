@@ -453,6 +453,7 @@ class VideoPlayerState(
         prepareWithMode(route, mode, opening, fastHandshakeFallback)
         (instance as? Media3VideoPlayer)?.let {
             it.useLiveReserve = freshTune && Configs.videoPlayerLiveReserve
+            it.bufferBatchedRelay = freshTune && route.relayHls && route.nowNewsRelayId == null
             it.liveGuard = liveGuard
         }
     }
