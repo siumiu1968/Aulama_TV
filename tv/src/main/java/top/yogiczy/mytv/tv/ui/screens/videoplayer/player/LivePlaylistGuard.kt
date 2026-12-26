@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 
+import java.io.IOException
 import androidx.annotation.OptIn
 import androidx.media3.common.ParserException
 import androidx.media3.common.util.UnstableApi
@@ -18,11 +19,28 @@ internal data class LiveEdge(val endExclusive: Long, val endTimeUs: Long?) {
         else endExclusive > previous.endExclusive
 }
 
-internal class LivePlaylistGuard {
+// Each regional remuxer numbers its own output from zero. A signed URL
+// refresh stays on that same timeline. Only programme time is portable
+// across transports (RFC 8216, section 4.3.3.2).
+internal class LiveFeedGuards {
+    private val transports = mutableMapOf<String, LivePlaylistGuard>()
+    @Volatile var latest: LivePlaylistGuard? = null
+
+    fun forTransport(id: String) = transports.getOrPut(id) { LivePlaylistGuard(this) }
+}
+
+internal class LivePlaylistGuard(private val feed: LiveFeedGuards = LiveFeedGuards()) {
     @Volatile private var failed: LiveEdge? = null
     val hasFailure get() = failed != null
     val resumeAfter get() = failed
-    fun block(edge: LiveEdge) { failed = edge }
+    val recovering get() = feed.latest != null
+    fun block(edge: LiveEdge) {
+        failed = edge
+        feed.latest = this
+    }
+
+    fun opening() = LiveOpening(failed, feed.latest?.takeUnless { it === this }?.failed)
+
     fun accepts(edge: LiveEdge): Boolean = failed?.let { edge.advances(it) } ?: true
 
     fun ready(edge: LiveEdge?, notified: LiveEdge?): Boolean =
@@ -30,6 +48,35 @@ internal class LivePlaylistGuard {
 }
 
 internal class StaleLiveWindow : Exception()
+internal class AwaitLiveAdvance : IOException()
+
+// One gate per opening, never per refresh. Without a common clock, wait
+// for a new segment on the destination itself and start at that segment.
+// A static snapshot, even with a much larger number, cannot start playback.
+internal class LiveOpening(
+    private val local: LiveEdge?, private val other: LiveEdge?,
+) {
+    @Volatile var resumeAfter = local
+        private set
+    private var samples = 0
+
+    fun verify(edge: LiveEdge) {
+        if (local != null && !edge.advances(local)) throw StaleLiveWindow()
+        if (other == null) return
+        if (edge.endTimeUs != null && other.endTimeUs != null) {
+            if (!edge.advances(other)) throw StaleLiveWindow()
+            if (samples == 0 && (local?.endTimeUs == null || other.endTimeUs > local.endTimeUs)) {
+                // Don't carry a foreign sequence number into an undated refresh.
+                resumeAfter = LiveEdge(0, other.endTimeUs)
+            }
+            if (samples == 0) return
+        }
+        if (samples == 0) resumeAfter = edge
+        else if (edge.advances(checkNotNull(resumeAfter))) return
+        if (++samples > 3) throw StaleLiveWindow()
+        throw AwaitLiveAdvance()
+    }
+}
 
 @OptIn(UnstableApi::class)
 internal fun HlsMediaPlaylist.liveEdge(): LiveEdge? {
@@ -45,6 +92,7 @@ internal fun HlsMediaPlaylist.liveEdge(): LiveEdge? {
 @OptIn(UnstableApi::class)
 internal class LivePlaylistParser(private val guard: LivePlaylistGuard) : HlsPlaylistParserFactory {
     private val delegate = DefaultHlsPlaylistParserFactory()
+    val opening = guard.opening()
     @Volatile private var edge: LiveEdge? = null
     @Volatile private var lastAdvanceNs = 0L
 
@@ -65,8 +113,12 @@ internal class LivePlaylistParser(private val guard: LivePlaylistGuard) : HlsPla
             val list = parser.parse(uri, input)
             (list as? HlsMediaPlaylist)?.liveEdge()?.let { next ->
                 val previous = edge
-                if (previous == null && !guard.accepts(next)) {
-                    throw ParserException.createForMalformedManifest("Stale live window", StaleLiveWindow())
+                if (previous == null) {
+                    try {
+                        opening.verify(next)
+                    } catch (stale: StaleLiveWindow) {
+                        throw ParserException.createForMalformedManifest("Stale live window", stale)
+                    }
                 }
                 // The reset response itself can be much older than the last
                 // window delivered to the player. Never lower the saved edge.

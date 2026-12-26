@@ -43,7 +43,7 @@ internal fun resumeStartUs(
 // the manifest refreshes and no new downloads outside Media3's normal queue.
 @OptIn(UnstableApi::class)
 internal class ReservedLiveSource(
-    child: MediaSource, private val lowRam: Boolean, private val resumeAfter: LiveEdge? = null,
+    child: MediaSource, private val lowRam: Boolean, private val recovery: LiveOpening? = null,
 ) : WrappingMediaSource(child) {
     @Volatile var extended = false
         private set
@@ -52,6 +52,7 @@ internal class ReservedLiveSource(
         if (newTimeline.windowCount != 1) return super.onChildSourceInfoRefreshed(newTimeline)
         val window = newTimeline.getWindow(0, Timeline.Window())
         val playlist = (window.manifest as? HlsManifest)?.mediaPlaylist
+        val resumeAfter = recovery?.resumeAfter
         if (resumeAfter != null && playlist != null && window.isDynamic && !playlist.hasEndTag) {
             val start = resumeStartUs(
                 resumeAfter, playlist.mediaSequence, playlist.startTimeUs.takeIf { playlist.hasProgramDateTime },

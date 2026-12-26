@@ -81,6 +81,7 @@ internal fun startupCertificateRejected(error: Throwable, rendered: Boolean): Bo
 internal fun startupHandshakeDelayMs(
     error: Throwable, count: Int, rendered: Boolean, relay: Boolean = false,
 ): Long? {
+    if (!rendered && error is AwaitLiveAdvance) return 1_050L
     if (startupCertificateRejected(error, rendered)) return C.TIME_UNSET
     // A transient relay failure still follows Media3's normal retry schedule.
     if (relay || !startupHandshakeFailed(error, rendered)) return null
@@ -488,9 +489,9 @@ class Media3VideoPlayer(
                     }
                 }
                 val hls = factory.createMediaSource(mediaItem)
-                val resumeAfter = liveGuard?.resumeAfter
-                if ((useLiveReserve || resumeAfter != null) && liveOffsetTargetMs == null) {
-                    ReservedLiveSource(hls, lowRam, resumeAfter).also { reserveSource = it }
+                val recovery = liveParser?.opening?.takeIf { liveGuard?.recovering == true }
+                if ((useLiveReserve || recovery != null) && liveOffsetTargetMs == null) {
+                    ReservedLiveSource(hls, lowRam, recovery).also { reserveSource = it }
                 } else hls
             }
 

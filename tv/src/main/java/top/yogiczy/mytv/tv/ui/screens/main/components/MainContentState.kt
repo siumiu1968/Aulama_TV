@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext          // 2. 新增
 import android.os.Build
 import android.content.Context
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveEdge
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveFeedGuards
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LivePlaylistGuard
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.RelayDrainMonitor
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.isLikelyHlsStreamUrl
@@ -294,7 +295,7 @@ class MainContentState(
 
     private var routeAttemptOrder = emptyList<Int>()
     private var routeAttemptCursor = 0
-    private val liveGuards = mutableMapOf<Int, LivePlaylistGuard>()
+    private val liveGuards = mutableMapOf<Int, LiveFeedGuards>()
     private val interruptedLive = mutableMapOf<Int, InterruptedLive>()
     private var liveReturnJob: Job? = null
     private var routeAttemptPass = 0
@@ -616,8 +617,8 @@ class MainContentState(
                 (reason == "playlist-stuck" || reason == "long-rebuffer")
             ) {
                 val feed = _currentChannel.routes.indexOfFirst { sharesLiveFeed(failedRoute, it) }
-                val guard = liveGuards[feed]
                 val candidate = currentPlaybackCandidate()
+                val guard = candidate?.let { liveGuards[feed]?.forTransport(it.id) }
                 if (guard?.hasFailure == true && candidate != null) {
                     interruptedLive[feed] = InterruptedLive(_currentChannelUrlIdx, candidate, transportOwner, guard, reason)
                     // Do not let an earlier frozen feed preempt this handoff either.
@@ -1892,13 +1893,13 @@ class MainContentState(
         val learnedHealth = IptvRouteHealthStore.healthFor(baseRoute.url, attempt.id, activeNetworkScope)
         val guard = if (_currentPlaybackEpgProgramme == null) {
             val feed = _currentChannel.routes.indexOfFirst { sharesLiveFeed(baseRoute, it) }
-            liveGuards.getOrPut(feed) { LivePlaylistGuard() }
+            liveGuards.getOrPut(feed) { LiveFeedGuards() }.forTransport(attempt.id)
         } else null
         videoPlayerState.prepare(
             route,
             retrying = retrying,
             liveGuard = guard,
-            preferredPlaybackMode = if (attempt.transport == AulamaPlaybackTransport.RELAY || guard?.hasFailure == true) {
+            preferredPlaybackMode = if (attempt.transport == AulamaPlaybackTransport.RELAY || guard?.recovering == true) {
                 // Media3's shared OkHttp factory keeps the bearer header on every HLS segment.
                 IptvPlaybackMode.MEDIA3
             } else {

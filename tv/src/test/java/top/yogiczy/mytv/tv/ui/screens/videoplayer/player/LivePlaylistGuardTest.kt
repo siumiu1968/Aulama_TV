@@ -50,4 +50,63 @@ class LivePlaylistGuardTest {
         assertFalse(guard.accepts(LiveEdge(200, 62_000_000)))
         assertTrue(guard.accepts(LiveEdge(12, 78_000_000)))
     }
+
+    @Test fun freshRegionalSequenceRestartNeedsOneNewSegmentOnThatRelay() {
+        val feed = LiveFeedGuards()
+        val hk = feed.forTransport("hk")
+        hk.block(LiveEdge(27, null))
+        val jp = feed.forTransport("jp")
+        assertTrue(jp.recovering)
+        assertFalse(jp.hasFailure)
+        val opening = jp.opening()
+        assertThrows(AwaitLiveAdvance::class.java) { opening.verify(LiveEdge(3, null)) }
+        assertThrows(AwaitLiveAdvance::class.java) { opening.verify(LiveEdge(3, null)) }
+        opening.verify(LiveEdge(4, null))
+        assertEquals(6_000_000L, resumeStartUs(
+            requireNotNull(opening.resumeAfter), 0, null, (0..3).map { it * 2_000_000L },
+        ))
+        assertFalse(hk.ready(LiveEdge(27, null), null))
+        assertTrue(hk.ready(LiveEdge(28, null), null))
+        assertSame(hk, feed.forTransport("hk"))
+    }
+
+    @Test fun renumberedStaticSnapshotCannotOpenOrReplaceTheActiveFailure() {
+        val feed = LiveFeedGuards()
+        feed.forTransport("hk").block(LiveEdge(27, null))
+        val next = feed.forTransport("sg").opening()
+        repeat(3) {
+            val wait = assertThrows(AwaitLiveAdvance::class.java) { next.verify(LiveEdge(500, null)) }
+            assertEquals(1_050L, startupHandshakeDelayMs(wait, it + 1, false, relay = true))
+        }
+        assertThrows(StaleLiveWindow::class.java) { next.verify(LiveEdge(499, null)) }
+        val original = feed.forTransport("hk").opening()
+        assertThrows(StaleLiveWindow::class.java) { original.verify(LiveEdge(27, null)) }
+        original.verify(LiveEdge(28, null))
+    }
+
+    @Test fun absoluteProgrammeTimeCanConfirmAnImmediateHandoff() {
+        val feed = LiveFeedGuards()
+        feed.forTransport("direct").block(LiveEdge(600, 50_000_000L))
+        val other = feed.forTransport("hk")
+        assertThrows(StaleLiveWindow::class.java) {
+            other.opening().verify(LiveEdge(800, 48_000_000L))
+        }
+        val opening = other.opening()
+        opening.verify(LiveEdge(4, 52_000_000L))
+        assertEquals(6_000_000L, resumeStartUs(
+            requireNotNull(opening.resumeAfter), 0, 44_000_000L, (0..3).map { it * 2_000_000L },
+        ))
+    }
+
+    @Test fun switchingBackKeepsEachLocalHighWaterMark() {
+        val feed = LiveFeedGuards()
+        feed.forTransport("hk").block(LiveEdge(500, null))
+        feed.forTransport("jp").block(LiveEdge(8, null))
+        val retry = feed.forTransport("hk").opening()
+        assertThrows(StaleLiveWindow::class.java) { retry.verify(LiveEdge(499, null)) }
+        assertThrows(AwaitLiveAdvance::class.java) { retry.verify(LiveEdge(501, null)) }
+        retry.verify(LiveEdge(502, null))
+        assertEquals(LiveEdge(501, null), retry.resumeAfter)
+        LiveFeedGuards().forTransport("hk").opening().verify(LiveEdge(2, null))
+    }
 }
