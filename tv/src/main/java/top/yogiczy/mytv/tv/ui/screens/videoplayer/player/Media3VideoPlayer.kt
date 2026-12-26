@@ -101,15 +101,18 @@ private class StartupHandshakePolicy(private val relay: Boolean) : DefaultLoadEr
 internal class VideoOutputWatch {
     private var emptyIntervals = 0
     private var stoppedIntervals = 0
+    private var badSamples = 0
 
     fun reset() {
         emptyIntervals = 0
         stoppedIntervals = 0
+        badSamples = 0
     }
 
     fun stalled(rendered: Int, progressMs: Long, visible: Boolean): Boolean {
         if (!visible || rendered != 0) {
-            reset()
+            emptyIntervals = 0
+            stoppedIntervals = 0
             return false
         }
         // READY + playing can also hang with both the clock and output frozen.
@@ -118,7 +121,33 @@ internal class VideoOutputWatch {
         stoppedIntervals = if (progressMs == 0L) stoppedIntervals + 1 else 0
         return emptyIntervals >= 2 || stoppedIntervals >= 2
     }
+
+    fun degradation(
+        rendered: Int, dropped: Int, progressMs: Long, visible: Boolean, queuedMs: Long,
+        warmingUp: Boolean = false,
+    ): String? {
+        if (!visible) {
+            reset()
+            return null
+        }
+        if (stalled(rendered, progressMs, true)) return "video-output-stalled"
+        if (warmingUp) return null
+        val frames = rendered + dropped
+        val highDropRate = frames >= 20 && dropped >= frames * 0.18f
+        val slow = rendered < 8 && progressMs in 0L until 1_500L
+        badSamples = if (highDropRate || slow) badSamples + 1 else 0
+        // A decoder can drop a burst while catching up. If pictures and audio
+        // are advancing with media in reserve, confirm for one more interval.
+        val advancing = rendered >= 8 && progressMs in 1_500L..5_000L && queuedMs >= 4_000L
+        if (badSamples < (if (advancing) 3 else 2)) return null
+        return if (highDropRate) "dropped-frames" else "slow-rendering"
+    }
 }
+
+// HLS currentPosition is relative to a sliding window. Compare the same
+// single-period clock even after a batch of segments leaves the window.
+internal fun outputPositionMs(positionMs: Long, windowOffsetMs: Long): Long =
+    if (windowOffsetMs == C.TIME_UNSET) positionMs else positionMs + windowOffsetMs
 
 // The relay cuts 2 s segments but publishes them in batches, sometimes ~12 s apart.
 // Start behind the edge of the existing window. Do not wait for a full window to fill.
@@ -384,6 +413,7 @@ class Media3VideoPlayer(
         )
     private var updatePositionJob: Job? = null
     private var playbackHealthJob: Job? = null
+    private var playbackHealthEpoch = 0L
     private var playbackHealthReported = false
     private val recentAudioUnderruns = AudioUnderrunWindow()
     private var recoverableErrorRetries = 0
@@ -711,6 +741,7 @@ class Media3VideoPlayer(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            playbackHealthEpoch++
             triggerIsPlayingChanged(isPlaying)
             checkStart(rendered = false)
         }
@@ -721,6 +752,7 @@ class Media3VideoPlayer(
             reason: Int,
         ) {
             liveBuffer.reset()
+            playbackHealthEpoch++
             prefetch?.update(emptyList())
             onSupplyDiscontinuity()
         }
@@ -752,60 +784,61 @@ class Media3VideoPlayer(
         playbackHealthReported = false
         recentAudioUnderruns.clear()
         playbackHealthJob = coroutineScope.launch {
-            delay(5_000L)
-            var counters = videoPlayer.videoDecoderCounters ?: return@launch
-            counters.ensureUpdated()
-            var previousRendered = counters.renderedOutputBufferCount
-            var previousDropped = counters.droppedBufferCount
-            var previousPosition = videoPlayer.currentPosition
-            var badSamples = 0
+            val window = Timeline.Window()
+            fun outputClockMs(): Long {
+                val timeline = videoPlayer.currentTimeline
+                val index = videoPlayer.currentMediaItemIndex
+                val position = videoPlayer.currentPosition
+                if (!startedLive || index !in 0 until timeline.windowCount) return position
+                timeline.getWindow(index, window)
+                if (window.firstPeriodIndex != window.lastPeriodIndex) return position
+                return outputPositionMs(position, window.positionInFirstPeriodMs)
+            }
+
+            delay(2_000L)
+            var counters = videoPlayer.videoDecoderCounters
+            counters?.ensureUpdated()
+            var previousRendered = counters?.renderedOutputBufferCount ?: 0
+            var previousDropped = counters?.droppedBufferCount ?: 0
+            var previousPosition = outputClockMs()
+            var epoch = playbackHealthEpoch
+            var warmingUp = true
             val output = VideoOutputWatch()
 
             while (!playbackHealthReported) {
                 delay(3_000L)
                 val active = videoPlayer.videoDecoderCounters
-                if (!videoPlayer.isPlaying || videoPlayer.playbackState != Player.STATE_READY ||
-                    active !== counters
+                active?.ensureUpdated()
+                val position = outputClockMs()
+                val rendered = active?.renderedOutputBufferCount ?: 0
+                val dropped = active?.droppedBufferCount ?: 0
+                if (active == null || active !== counters || epoch != playbackHealthEpoch ||
+                    !videoPlayer.isPlaying || videoPlayer.playbackState != Player.STATE_READY ||
+                    rendered < previousRendered || dropped < previousDropped
                 ) {
-                    badSamples = 0
+                    // Also discard intervals that contained a brief seek or
+                    // rebuffer even if we were already playing at both ends.
                     output.reset()
-                    if (active != null) {
-                        counters = active
-                        counters.ensureUpdated()
-                        previousRendered = counters.renderedOutputBufferCount
-                        previousDropped = counters.droppedBufferCount
-                        previousPosition = videoPlayer.currentPosition
-                    }
-                    continue
-                }
-                counters.ensureUpdated()
-                val renderedDelta = (counters.renderedOutputBufferCount - previousRendered).coerceAtLeast(0)
-                val droppedDelta = (counters.droppedBufferCount - previousDropped).coerceAtLeast(0)
-                val frameDelta = renderedDelta + droppedDelta
-                val droppedRatio = if (frameDelta > 0) droppedDelta.toFloat() / frameDelta else 0f
-                val progressDelta = (videoPlayer.currentPosition - previousPosition).coerceAtLeast(0L)
-                val visible = renderedDelta == 0 && videoPlayer.videoFormat != null &&
-                    (currentSurfaceView?.let { it.isShown && it.holder.surface?.isValid == true } == true ||
-                        currentTextureView?.let { it.isShown && it.isAvailable } == true)
-                if (output.stalled(renderedDelta, progressDelta, visible)) {
-                    playbackHealthReported = true
-                    triggerPlaybackDegraded("video-output-stalled")
-                    return@launch
-                }
-                val unhealthy = (frameDelta >= 20 && droppedRatio >= 0.18f) ||
-                    (renderedDelta < 8 && progressDelta < 1_500L)
-
-                badSamples = if (unhealthy) badSamples + 1 else 0
-                previousRendered = counters.renderedOutputBufferCount
-                previousDropped = counters.droppedBufferCount
-                previousPosition = videoPlayer.currentPosition
-
-                if (badSamples >= 2) {
-                    playbackHealthReported = true
-                    triggerPlaybackDegraded(
-                        if (droppedRatio >= 0.18f) "dropped-frames" else "slow-rendering"
+                } else {
+                    val visible = videoPlayer.videoFormat != null &&
+                        (currentSurfaceView?.let { it.isShown && it.holder.surface?.isValid == true } == true ||
+                            currentTextureView?.let { it.isShown && it.isAvailable } == true)
+                    val reason = output.degradation(
+                        rendered - previousRendered, dropped - previousDropped, position - previousPosition,
+                        visible, videoPlayer.totalBufferedDuration, warmingUp,
                     )
+                    if (reason != null) {
+                        playbackHealthReported = true
+                        triggerPlaybackDegraded(reason)
+                        return@launch
+                    }
                 }
+                warmingUp = false
+                counters = active
+                epoch = playbackHealthEpoch
+                previousRendered = rendered
+                previousDropped = dropped
+                previousPosition = position
             }
         }
     }
