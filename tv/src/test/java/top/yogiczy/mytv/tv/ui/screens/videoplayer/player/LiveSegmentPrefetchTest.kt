@@ -243,17 +243,24 @@ class LiveSegmentPrefetchTest {
         fun read(path: String) = live.newCall(Request.Builder().url(server.url(path)).build())
             .execute().use { it.body!!.string() }
         pending.update(listOf(segment(1, "/a"), segment(2, "/b")))
-        server.enqueue(MockResponse().setBody("a"))
-        server.enqueue(MockResponse().setBody("stale").addHeader("Set-Cookie: private=1; Path=/"))
-        server.enqueue(MockResponse().setBody("fresh"))
+        // The two sockets may reach the server in either order.
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when {
+                request.path == "/a" -> MockResponse().setBody("a")
+                request.path != "/b" -> MockResponse().setResponseCode(404)
+                request.getHeader("Cookie") == null ->
+                    MockResponse().setBody("stale").addHeader("Set-Cookie: private=1; Path=/")
+                else -> MockResponse().setBody("fresh")
+            }
+        }
         try {
             assertEquals("a", read("/a"))
-            assertEquals("/a", takePath())
-            assertEquals("/b", takePath())
+            val pair = List(2) { checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+            assertEquals(setOf("/a", "/b"), pair.map { it.path }.toSet())
+            assertTrue(pair.all { it.getHeader("Cookie") == null })
             cookies = listOf(Cookie.parse(server.url("/"), "viewer=2; Path=/")!!)
             assertEquals("fresh", read("/b"))
             assertEquals("viewer=2", server.takeRequest(2, TimeUnit.SECONDS)?.getHeader("Cookie"))
-            server.enqueue(MockResponse().setBody("a"))
             assertEquals("a", read("/a"))
             assertEquals("/a", takePath())
             assertNull(server.takeRequest(120, TimeUnit.MILLISECONDS))
