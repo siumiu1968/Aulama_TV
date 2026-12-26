@@ -18,6 +18,7 @@ import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -284,5 +285,76 @@ class LiveSegmentPrefetchTest {
             assertEquals("/a", takePath())
             assertNull(server.takeRequest(80, TimeUnit.MILLISECONDS))
         }
+    }
+
+    @Test fun slowHeadersOnTheRequestedSegmentDoNotRestartTheSameGet() {
+        queue.update(listOf(segment(5, "/a"), segment(6, "/b")))
+        server.enqueue(MockResponse().setBody("a"))
+        server.enqueue(MockResponse().setBody("original").setHeadersDelay(2200, TimeUnit.MILLISECONDS))
+        server.enqueue(MockResponse().setBody("duplicate"))
+        assertEquals("a", get("/a"))
+        assertEquals("/a", takePath())
+        assertEquals("/b", takePath())
+        assertEquals("original", get("/b"))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun cancelledDemandDoesNotWaitForSlowHeadersOrRetryTheSegment() {
+        queue.update(listOf(segment(5, "/a"), segment(6, "/b")))
+        server.enqueue(MockResponse().setBody("a"))
+        server.enqueue(MockResponse().setBody("too late").setHeadersDelay(2400, TimeUnit.MILLISECONDS))
+        server.enqueue(MockResponse().setBody("duplicate"))
+        get("/a")
+        assertEquals("/a", takePath())
+        assertEquals("/b", takePath())
+        val started = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val caught = AtomicReference<Throwable>()
+        val client = transport.newBuilder().addInterceptor {
+            started.countDown()
+            it.proceed(it.request())
+        }.addInterceptor(queue).build()
+        val call = client.newCall(Request.Builder().url(server.url("/b")).header("X-Session", "first").build())
+        val reader = kotlin.concurrent.thread {
+            try {
+                call.execute().use { it.body!!.string() }
+            } catch (error: Throwable) {
+                caught.set(error)
+            } finally {
+                done.countDown()
+            }
+        }
+        try {
+            assertTrue(started.await(1, TimeUnit.SECONDS))
+            call.cancel()
+            assertTrue(done.await(900, TimeUnit.MILLISECONDS))
+            assertTrue(caught.get() is java.io.IOException)
+            assertEquals(2, server.requestCount)
+        } finally {
+            call.cancel()
+            reader.join(3_000)
+        }
+    }
+
+    @Test fun pendingHeaderWaitHonoursAShorterPlayerDeadline() {
+        queue.update(listOf(segment(5, "/a"), segment(6, "/b"), segment(7, "/c"), segment(8, "/d")))
+        server.enqueue(MockResponse().setBody("a"))
+        server.enqueue(MockResponse().setBody("late").setHeadersDelay(800, TimeUnit.MILLISECONDS))
+        server.enqueue(MockResponse().setBody("c"))
+        server.enqueue(MockResponse().setBody("d"))
+        get("/a")
+        assertEquals("/a", takePath())
+        assertEquals("/b", takePath())
+        val shortTimeout = player.newBuilder().readTimeout(250, TimeUnit.MILLISECONDS).build()
+        val request = Request.Builder().url(server.url("/b")).header("X-Session", "first").build()
+        assertThrows(java.net.SocketTimeoutException::class.java) {
+            shortTimeout.newCall(request).execute().use { it.body!!.string() }
+        }
+        assertEquals(2, server.requestCount)
+        // A timed-out claim must not block the next live segment.
+        assertEquals("c", get("/c"))
+        assertEquals("/c", takePath())
+        assertEquals("/d", takePath())
+        assertEquals("d", get("/d"))
     }
 }

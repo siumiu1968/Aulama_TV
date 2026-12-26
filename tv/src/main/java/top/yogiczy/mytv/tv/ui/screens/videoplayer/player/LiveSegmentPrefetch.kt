@@ -17,6 +17,7 @@ import okio.Pipe
 import okio.buffer
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
@@ -68,8 +69,11 @@ internal class LiveSegmentPrefetch(client: OkHttpClient) : EventListener(), Inte
             pending?.takeIf { it.segment.url == request.url }
         }
         if (slot != null && playbackCookies.loadForRequest(request.url).isNotEmpty()) slot.discard()
-        val hit = slot?.claim(request)
-        if (slot != null) synchronized(this) { if (pending === slot) pending = null }
+        val hit = try {
+            slot?.claim(request, chain.call(), chain.readTimeoutMillis())
+        } finally {
+            if (slot != null) synchronized(this) { if (pending === slot) pending = null }
+        }
         if (chain.call().isCanceled()) {
             hit?.close()
             throw IOException("Canceled")
@@ -109,7 +113,9 @@ internal class LiveSegmentPrefetch(client: OkHttpClient) : EventListener(), Inte
         private var response: Response? = null
         private var claimed = false
 
-        fun expired() = System.nanoTime() - started > TimeUnit.SECONDS.toNanos(6)
+        // The short expiry only applies to speculative work. Once the
+        // player needs this exact GET, it uses the normal read deadline.
+        fun expired() = !requested && System.nanoTime() - started > TimeUnit.SECONDS.toNanos(6)
 
         override fun onFailure(call: Call, e: IOException) = ready.countDown()
 
@@ -200,12 +206,36 @@ internal class LiveSegmentPrefetch(client: OkHttpClient) : EventListener(), Inte
             }
         }
 
-        fun claim(request: Request): Response? {
-            requested = true
+        fun claim(request: Request, playback: Call, timeoutMs: Int): Response? {
+            synchronized(this) {
+                if (discarded || claimed || requested) return null
+                if (expired() || request.headers != call.request().headers) {
+                    discard()
+                    return null
+                }
+                requested = true
+            }
+            // Slow response headers used to trigger a second GET after 1.5 s.
+            // Count time already spent on this request, including dispatcher
+            // queueing. The outer call can be cancelled on pause or channel change.
+            val budget = TimeUnit.MILLISECONDS.toNanos(
+                (if (timeoutMs > 0) minOf(timeoutMs, 15_000) else 15_000).toLong(),
+            )
             try {
-                if (request.headers == call.request().headers && !expired() &&
-                    ready.await(1_500, TimeUnit.MILLISECONDS) && !expired()
-                ) return synchronized(this) {
+                val poll = TimeUnit.MILLISECONDS.toNanos(100)
+                while (ready.count != 0L) {
+                    if (playback.isCanceled()) {
+                        discard()
+                        return null
+                    }
+                    val remaining = budget - (System.nanoTime() - started)
+                    if (remaining <= 0) {
+                        discard()
+                        throw SocketTimeoutException("Live segment headers timed out")
+                    }
+                    if (ready.await(minOf(remaining, poll), TimeUnit.NANOSECONDS)) break
+                }
+                return synchronized(this) {
                     response?.also {
                         claimed = true
                         response = null
@@ -216,8 +246,6 @@ internal class LiveSegmentPrefetch(client: OkHttpClient) : EventListener(), Inte
                 Thread.currentThread().interrupt()
                 throw InterruptedIOException()
             }
-            discard()
-            return null
         }
     }
 }
