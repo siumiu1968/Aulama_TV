@@ -1,19 +1,28 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 
 import okhttp3.Call
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class LiveSegmentPrefetchTest {
@@ -49,6 +58,92 @@ class LiveSegmentPrefetchTest {
         assertEquals("c", get("/c"))
         assertEquals("retry", get("/c"))
         assertEquals(4, server.requestCount)
+    }
+
+    @Test fun downloadsTheNextBodyWhileThePlayerIsStillReadingTheCurrentSegment() {
+        val received = CountDownLatch(1)
+        val body = "b".repeat(512 * 1024)
+        val monitored = transport.newBuilder().eventListener(object : EventListener() {
+            override fun responseBodyEnd(call: Call, byteCount: Long) {
+                if (call.request().url.encodedPath == "/b" && byteCount == body.length.toLong()) {
+                    received.countDown()
+                }
+            }
+        }).build()
+        val pending = LiveSegmentPrefetch(monitored)
+        val live = monitored.newBuilder().addInterceptor(pending).build()
+        pending.update(listOf(segment(10, "/a"), segment(11, "/b")))
+        server.enqueue(MockResponse().setBody("first"))
+        server.enqueue(MockResponse().setBody(body))
+        fun response(path: String) = live.newCall(Request.Builder().url(server.url(path)).build()).execute()
+        try {
+            response("/a").use { first ->
+                assertTrue(received.await(2, TimeUnit.SECONDS))
+                assertEquals("first", first.body!!.string())
+            }
+            response("/b").use { assertEquals(body, it.body!!.string()) }
+            assertEquals(2, server.requestCount)
+        } finally {
+            pending.update(emptyList())
+        }
+    }
+
+    @Test fun aSlowTailDoesNotHideTheReadyPrefixOrTriggerASecondDownload() {
+        val started = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val timedOut = AtomicBoolean()
+        val network = transport.newBuilder().addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if (chain.request().url.encodedPath != "/b") return@addNetworkInterceptor response
+            val original = response.body!!
+            val source = object : ForwardingSource(original.source()) {
+                private var first = true
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    if (first) {
+                        first = false
+                        return super.read(sink, 1)
+                    }
+                    started.countDown()
+                    if (!resume.await(3, TimeUnit.SECONDS)) timedOut.set(true)
+                    return super.read(sink, byteCount)
+                }
+            }
+            response.newBuilder().body(source.buffer().asResponseBody(null, original.contentLength())).build()
+        }.build()
+        val pending = LiveSegmentPrefetch(network)
+        val live = network.newBuilder().addInterceptor(pending).build()
+        pending.update(listOf(segment(10, "/a"), segment(11, "/b")))
+        for (body in listOf("a", "next", "duplicate")) server.enqueue(MockResponse().setBody(body))
+        fun request(path: String) = live.newCall(Request.Builder().url(server.url(path)).build())
+        try {
+            request("/a").execute().close()
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            request("/b").execute().use {
+                // Once handed off, an update must not cancel the player's body.
+                pending.update(emptyList())
+                val source = it.body!!.source()
+                assertEquals("n", source.readUtf8(1))
+                resume.countDown()
+                assertEquals("ext", source.readUtf8())
+                assertEquals(false, timedOut.get())
+            }
+            assertEquals(2, server.requestCount)
+        } finally {
+            resume.countDown()
+            pending.update(emptyList())
+        }
+    }
+
+    @Test fun preservesTheUnreadTailOfAnOversizedChunkedSegment() {
+        val data = "0123456789abcd".repeat(210_000)
+        queue.update(listOf(segment(5, "/a"), segment(6, "/b")))
+        server.enqueue(MockResponse().setBody("first"))
+        server.enqueue(MockResponse().setChunkedBody(data, 8191))
+        assertEquals("first", get("/a"))
+        assertEquals("/a", takePath())
+        assertEquals("/b", takePath())
+        assertEquals(data, get("/b"))
+        assertEquals(2, server.requestCount)
     }
 
     @Test fun neverReusesAChangedSessionOrAnOldSequence() {
@@ -132,6 +227,39 @@ class LiveSegmentPrefetchTest {
         get("/a")
         assertEquals("recovered", get("/b"))
         assertEquals(3, server.requestCount)
+    }
+
+    @Test fun speculationNeverReadsOrAltersPlaybackCookies() {
+        var cookies = emptyList<Cookie>()
+        val client = transport.newBuilder().cookieJar(object : CookieJar {
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                error("speculative cookie leaked into playback")
+            }
+
+            override fun loadForRequest(url: HttpUrl) = cookies
+        }).build()
+        val pending = LiveSegmentPrefetch(client)
+        val live = client.newBuilder().addInterceptor(pending).eventListener(pending).build()
+        fun read(path: String) = live.newCall(Request.Builder().url(server.url(path)).build())
+            .execute().use { it.body!!.string() }
+        pending.update(listOf(segment(1, "/a"), segment(2, "/b")))
+        server.enqueue(MockResponse().setBody("a"))
+        server.enqueue(MockResponse().setBody("stale").addHeader("Set-Cookie: private=1; Path=/"))
+        server.enqueue(MockResponse().setBody("fresh"))
+        try {
+            assertEquals("a", read("/a"))
+            assertEquals("/a", takePath())
+            assertEquals("/b", takePath())
+            cookies = listOf(Cookie.parse(server.url("/"), "viewer=2; Path=/")!!)
+            assertEquals("fresh", read("/b"))
+            assertEquals("viewer=2", server.takeRequest(2, TimeUnit.SECONDS)?.getHeader("Cookie"))
+            server.enqueue(MockResponse().setBody("a"))
+            assertEquals("a", read("/a"))
+            assertEquals("/a", takePath())
+            assertNull(server.takeRequest(120, TimeUnit.MILLISECONDS))
+        } finally {
+            pending.update(emptyList())
+        }
     }
 
     @Test fun noPredictionAcrossRangesGapsOriginsOrRepeatedUris() {
