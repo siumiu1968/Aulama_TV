@@ -64,23 +64,35 @@ import top.yogiczy.mytv.tv.account.needsNowNewsRefresh
 import top.yogiczy.mytv.tv.account.NowNewsPlaylist
 import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 import java.util.concurrent.TimeUnit
+import java.security.cert.CertificateException
+import java.security.cert.CertPathValidatorException
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 internal fun startupHandshakeFailed(error: Throwable, rendered: Boolean): Boolean =
     !rendered && generateSequence(error) { it.cause }.take(10).any { it is SSLHandshakeException }
 
-// Let one transient handshake close recover before returning to route selection.
-internal fun startupHandshakeDelayMs(error: Throwable, count: Int, rendered: Boolean): Long? {
-    if (!startupHandshakeFailed(error, rendered)) return null
+// Repeating a request or changing decoders cannot make an invalid certificate valid.
+internal fun startupCertificateRejected(error: Throwable, rendered: Boolean): Boolean =
+    !rendered && generateSequence(error) { it.cause }.take(10).any {
+        it is CertificateException || it is CertPathValidatorException || it is SSLPeerUnverifiedException
+    }
+
+internal fun startupHandshakeDelayMs(
+    error: Throwable, count: Int, rendered: Boolean, relay: Boolean = false,
+): Long? {
+    if (startupCertificateRejected(error, rendered)) return C.TIME_UNSET
+    // A transient relay failure still follows Media3's normal retry schedule.
+    if (relay || !startupHandshakeFailed(error, rendered)) return null
     return if (count == 1) 200L else C.TIME_UNSET
 }
 
 @OptIn(UnstableApi::class)
-private class StartupHandshakePolicy : DefaultLoadErrorHandlingPolicy() {
+private class StartupHandshakePolicy(private val relay: Boolean) : DefaultLoadErrorHandlingPolicy() {
     @Volatile var rendered = false
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        startupHandshakeDelayMs(loadErrorInfo.exception, loadErrorInfo.errorCount, rendered)
+        startupHandshakeDelayMs(loadErrorInfo.exception, loadErrorInfo.errorCount, rendered, relay)
             ?: super.getRetryDelayMsFor(loadErrorInfo)
 }
 
@@ -273,7 +285,7 @@ class Media3VideoPlayer(
     internal fun markFailedWindow() { if (startedLive) liveParser?.markFailed() }
     internal fun stalledPlaylist(durationMs: Long) = startedLive && liveParser?.unchangedFor(durationMs) == true
     private var reserveSource: ReservedLiveSource? = null
-    private val startupPolicy = StartupHandshakePolicy()
+    private var startupPolicy = StartupHandshakePolicy(relay = false)
     private val relayHttpClient by lazy {
         playbackClient(StrictAulamaHttpClient.relayBuilder().apply { opening?.let { addInterceptor(it) } })
     }
@@ -435,7 +447,7 @@ class Media3VideoPlayer(
                         factory.setPlaylistParserFactory(parser)
                     }
                 }
-                if (fastHandshakeFallback && !route.relayHls) {
+                if (fastHandshakeFallback || route.relayHls) {
                     factory.setLoadErrorHandlingPolicy(startupPolicy)
                 }
                 if (route.relayHls) {
@@ -502,7 +514,7 @@ class Media3VideoPlayer(
     private fun prepareInternal(route: ChannelRoute, contentType: Int? = null) {
         liveBuffer.reset()
         liveStart = LiveVideoStart()
-        startupPolicy.rendered = false
+        startupPolicy = StartupHandshakePolicy(relay = route.relayHls)
         startedLive = false
         playbackHealthJob?.cancel()
         playbackHealthReported = false
@@ -571,7 +583,9 @@ class Media3VideoPlayer(
 
             // No video reached the decoder. Avoid another full engine timeout on the
             // same failed handshake when another source or transport is available.
-            if (fastHandshakeFallback && startupHandshakeFailed(ex, liveStart.started)) {
+            if ((fastHandshakeFallback && startupHandshakeFailed(ex, liveStart.started)) ||
+                ((fastHandshakeFallback || route?.relayHls == true) && startupCertificateRejected(ex, liveStart.started))
+            ) {
                 triggerError(PlaybackException(ex.errorCodeName, ex.errorCode, transportFailure = true))
                 return
             }
