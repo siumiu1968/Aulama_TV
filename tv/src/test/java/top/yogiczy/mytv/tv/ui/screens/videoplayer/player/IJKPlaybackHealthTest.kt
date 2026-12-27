@@ -6,6 +6,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class IJKPlaybackHealthTest {
+    @Test
+    fun frozenFirstFrameIsDetectedEvenWhenOnlyTheAudioClockMoves() {
+        for (drift in listOf(0.7544535f, -0.036f)) {
+            val monitor = IjkFrozenVideo()
+            assertFalse(monitor.unchanged(0f, 20.833334f, drift, 3010L, 15980L))
+            for (queued in listOf(16020L, 16000L, 15980L)) {
+                assertTrue(monitor.unchanged(0f, 20.833334f, drift, 3002L, queued))
+            }
+            monitor.reset()
+            assertFalse(monitor.unchanged(0f, 20.833334f, drift, 3010L, 15980L))
+        }
+    }
+
+    @Test
+    fun missingCountersAndEmptyQueuesDoNotProveVideoIsFrozen() {
+        val monitor = IjkFrozenVideo()
+        repeat(6) {
+            assertFalse(monitor.unchanged(0f, 25f, Float.NaN, 3000L, 16000L))
+            assertFalse(monitor.unchanged(0f, 25f, 0f, 3000L, 16000L))
+            assertFalse(monitor.unchanged(0f, 0f, 0.01f, 3000L, 16000L))
+            assertFalse(monitor.unchanged(0f, Float.NaN, 0.01f, 3000L, 16000L))
+            assertFalse(monitor.unchanged(0f, 25f, 0.01f, 3000L, 400L))
+            assertFalse(monitor.unchanged(0f, 25f, 0.01f, 0L, 16000L))
+            assertFalse(monitor.unchanged(0f, 25f, 0.01f, 6000L, 16000L))
+        }
+    }
+
+    @Test
+    fun changingMeasurementsOrDrainingVideoBreakTheFreezeSequence() {
+        val monitor = IjkFrozenVideo()
+        assertFalse(monitor.unchanged(0f, 25f, 0.03f, 3000L, 16000L))
+        assertFalse(monitor.unchanged(0f, 25f, 0.031f, 3000L, 16000L))
+        assertFalse(monitor.unchanged(0f, 24f, 0.031f, 3000L, 16000L))
+        assertFalse(monitor.unchanged(0f, 24f, 0.031f, 3000L, 13000L))
+        assertFalse(monitor.unchanged(24f, 24f, 0.031f, 3000L, 13000L))
+        assertFalse(monitor.unchanged(0f, 24f, 0.031f, 3000L, 13000L))
+    }
+
     private fun growingQueue(at: Long) = IjkStartupVideo(10L + at / 40L, 1_000L + at, 0f, 0f)
 
     private fun IjkStartupBuffering.cycle(at: Long, video: IjkStartupVideo? = growingQueue(at)): Boolean {

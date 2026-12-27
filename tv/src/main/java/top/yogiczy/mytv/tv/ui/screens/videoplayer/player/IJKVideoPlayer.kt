@@ -109,6 +109,39 @@ internal class IjkStartupBuffering {
     }
 }
 
+// Some decoders keep the last decode rate after presenting a single frame.
+// A moving audio clock and a missing output counter alone do not prove a freeze.
+internal class IjkFrozenVideo {
+    private var lastDecodeFps = Float.NaN
+    private var lastDrift = Float.NaN
+    private var lastQueueMs = 0L
+
+    fun reset() { lastDecodeFps = Float.NaN }
+
+    fun unchanged(
+        outputFps: Float,
+        decodeFps: Float,
+        drift: Float,
+        progressMs: Long,
+        queuedMs: Long,
+    ): Boolean {
+        if (outputFps != 0f || !decodeFps.isFinite() || decodeFps <= 0f ||
+            !drift.isFinite() || drift == 0f || progressMs !in PLAYBACK_HEALTH_MIN_PROGRESS_MS..5_000L ||
+            queuedMs < 5_000L
+        ) {
+            reset()
+            return false
+        }
+        // Require both native measurements to be identical across samples while
+        // several seconds of video remain queued and are not being consumed.
+        val stuck = decodeFps == lastDecodeFps && drift == lastDrift && queuedMs >= lastQueueMs - 500L
+        lastDecodeFps = decodeFps
+        lastDrift = drift
+        lastQueueMs = queuedMs
+        return stuck
+    }
+}
+
 internal enum class IJKPlaybackHealthIssue(val reasonCode: String) {
     STALLED("ijk-playback-stalled"),
     SLOW_RENDERING("ijk-slow-rendering"),
@@ -336,11 +369,13 @@ class IJKVideoPlayer(
             var previousPosition = ijkPlayer.currentPosition
             var badSamples = 0
             var previousIssue: IJKPlaybackHealthIssue? = null
+            val frozen = IjkFrozenVideo()
             var hasObservedOutputFps = false
             var hasObservedDecodeFps = false
             while (!playbackHealthReported) {
                 delay(3_000L)
                 if (!canStartPlayback || !playRequested) {
+                    frozen.reset()
                     badSamples = 0
                     previousIssue = null
                     previousPosition = ijkPlayer.currentPosition
@@ -353,7 +388,13 @@ class IJKVideoPlayer(
                 val position = ijkPlayer.currentPosition
                 val progressDelta = (position - previousPosition).coerceAtLeast(0L)
                 val minimumFps = if (currentRoute?.quality == ChannelQuality.UHD_4K) 16f else 8f
-                val issue = playbackHealthIssue(
+                val queuedMs = if (outputFps == 0f && !hasObservedOutputFps && isPlaying &&
+                    currentSurface?.isValid == true
+                ) ijkPlayer.videoCachedDuration else 0L
+                // The normal three-sample limit still applies, including on a pinned source.
+                val issue = if (frozen.unchanged(outputFps, decodeFps, avDifference, progressDelta, queuedMs)) {
+                    IJKPlaybackHealthIssue.STALLED
+                } else playbackHealthIssue(
                     outputFps = outputFps,
                     decodeFps = decodeFps,
                     progressDelta = progressDelta,
