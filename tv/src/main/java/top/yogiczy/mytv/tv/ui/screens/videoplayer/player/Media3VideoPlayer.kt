@@ -337,7 +337,7 @@ class Media3VideoPlayer(
         val queue = prefetch ?: return
         val list = (videoPlayer.currentManifest as? HlsManifest)?.mediaPlaylist
         if (liveBuffer.reserveMs == 0 || !adaptiveLive() || list == null || list.hasEndTag ||
-            list.segments.size !in 2..120 || videoPlayer.totalBufferedDuration > 12_000
+            list.segments.size !in 2..120
         ) {
             queue.update(emptyList())
             return
@@ -353,7 +353,7 @@ class Media3VideoPlayer(
             val url = base.resolve(item.url) ?: return@mapIndexedNotNull null
             LiveSegmentPrefetch.Segment(list.mediaSequence + index, url)
         }
-        queue.update(segments)
+        queue.update(segments, allowNext = videoPlayer.totalBufferedDuration <= 12_000)
     }
 
     private fun adaptiveLive() = liveStart.started && liveOffsetTargetMs == null &&

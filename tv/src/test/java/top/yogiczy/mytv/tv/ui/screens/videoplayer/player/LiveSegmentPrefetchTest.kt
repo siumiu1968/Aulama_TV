@@ -287,6 +287,33 @@ class LiveSegmentPrefetchTest {
         }
     }
 
+    @Test fun fullBufferFinishesTheCurrentPrefetchWithoutStartingAnother() {
+        val live = listOf(segment(1, "/a"), segment(2, "/b"), segment(3, "/c"))
+        queue.update(live)
+        for (value in listOf("a", "b", "duplicate")) server.enqueue(MockResponse().setBody(value))
+        assertEquals("a", get("/a"))
+        assertEquals("/a", takePath())
+        assertEquals("/b", takePath())
+
+        queue.update(live, allowNext = false)
+        assertEquals("b", get("/b"))
+        assertNull(server.takeRequest(150, TimeUnit.MILLISECONDS))
+    }
+
+    @Test fun staleSlotIsStillDroppedWhenTheBufferFills() {
+        val a = segment(1, "/a")
+        val b = segment(2, "/b")
+        queue.update(listOf(a, b))
+        for (value in listOf("a", "old", "latest")) server.enqueue(MockResponse().setBody(value))
+        assertEquals("a", get("/a"))
+        assertEquals("/a", takePath())
+        assertEquals("/b", takePath())
+
+        queue.update(listOf(a, b.copy(sequence = 12)), allowNext = false)
+        assertEquals("latest", get("/b"))
+        assertEquals("/b", takePath())
+    }
+
     @Test fun slowHeadersOnTheRequestedSegmentDoNotRestartTheSameGet() {
         queue.update(listOf(segment(5, "/a"), segment(6, "/b")))
         server.enqueue(MockResponse().setBody("a"))

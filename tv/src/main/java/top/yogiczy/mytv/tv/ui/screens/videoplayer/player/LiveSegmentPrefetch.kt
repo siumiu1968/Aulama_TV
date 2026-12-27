@@ -42,11 +42,14 @@ internal class LiveSegmentPrefetch(client: OkHttpClient) : EventListener(), Inte
     private var pending: Pending? = null
 
     @Synchronized
-    fun update(segments: List<Segment>) {
+    fun update(segments: List<Segment>, allowNext: Boolean = true) {
         val indexed = segments.associateBy { it.url }
-        window = if (indexed.size == segments.size) indexed else emptyMap()
+        val valid = if (indexed.size == segments.size) indexed else emptyMap()
+        // A full playback buffer stops new requests, but the player may
+        // already be about to consume our last valid response.
+        window = if (allowNext) valid else emptyMap()
         pending?.let {
-            if (window[it.segment.url] != it.segment || it.expired()) {
+            if (valid[it.segment.url] != it.segment || it.expired()) {
                 pending = null
                 it.discard()
             }
