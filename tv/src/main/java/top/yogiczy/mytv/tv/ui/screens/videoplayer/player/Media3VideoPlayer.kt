@@ -547,6 +547,29 @@ class Media3VideoPlayer(
         )
     }
 
+    // The normal live default may leave just three segments after a batched
+    // update. Start inside the newly published window without waiting for more.
+    private fun seekPastExpiredWindow() {
+        val route = currentRoute
+        val timeline = videoPlayer.currentTimeline
+        val window = if (timeline.windowCount == 1) timeline.getWindow(0, Timeline.Window()) else null
+        val list = (window?.manifest as? HlsManifest)?.mediaPlaylist
+        val targetUs = if (route?.relayHls == true && route.nowNewsRelayId == null &&
+            adaptiveLive() && window?.isDynamic == true && window.isSeekable &&
+            list != null && !list.hasEndTag && list.startOffsetUs == C.TIME_UNSET &&
+            list.trailingParts.isEmpty() && list.segments.size in 17..120 &&
+            list.segments.none { it.hasGapTag || it.relativeDiscontinuitySequence != 0 || it.parts.isNotEmpty() }
+        ) {
+            expiredWindowStartUs(
+                videoPlayer.currentPosition, videoPlayer.totalBufferedDuration,
+                list.durationUs, window.defaultPositionUs, list.segments.map { it.relativeStartTimeUs },
+                lowRam, liveParser?.opening?.resumeAfter, list.mediaSequence,
+                list.startTimeUs.takeIf { list.hasProgramDateTime },
+            )
+        } else null
+        if (targetUs != null) videoPlayer.seekTo(targetUs / 1_000L) else videoPlayer.seekToDefaultPosition()
+    }
+
     private var liveStart = LiveVideoStart()
     private var startedLive = false
 
@@ -657,7 +680,11 @@ class Media3VideoPlayer(
                             }
                         }
                         recoverableErrorRetries += 1
-                        videoPlayer.seekToDefaultPosition()
+                        if (activeLive && ex.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                            seekPastExpiredWindow()
+                        } else {
+                            videoPlayer.seekToDefaultPosition()
+                        }
                         videoPlayer.prepare()
                     } else {
                         triggerError(PlaybackException(ex.errorCodeName, ex.errorCode))
@@ -729,7 +756,7 @@ class Media3VideoPlayer(
                                 stalledLive, videoPlayer.currentPosition, videoPlayer.totalBufferedDuration,
                             )
                         ) {
-                            videoPlayer.seekToDefaultPosition()
+                            seekPastExpiredWindow()
                         }
                         val livePosition =
                             System.currentTimeMillis() - videoPlayer.currentLiveOffset

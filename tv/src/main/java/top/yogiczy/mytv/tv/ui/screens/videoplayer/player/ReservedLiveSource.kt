@@ -30,6 +30,27 @@ internal fun reserveStartUs(
         ?.takeIf { it <= defaultUs - 2_000_000L }
 }
 
+// Only an expired position is known to precede every segment in this window.
+// A prior relay handoff may impose a later resume point than the new window start.
+internal fun expiredWindowStartUs(
+    positionMs: Long, bufferedMs: Long, durationUs: Long, defaultUs: Long, starts: List<Long>,
+    lowRam: Boolean, resumeAfter: LiveEdge?, sequence: Long, programmeStartUs: Long?,
+): Long? {
+    if (positionMs !in -86_400_000L..-500L || bufferedMs !in 0L..500L || starts.size !in 17..120) {
+        return null
+    }
+    val start = reserveStartUs(durationUs, defaultUs, starts, lowRam, batchOnly = true) ?: return null
+    if (resumeAfter == null) return start
+    val safe = when {
+        resumeAfter.endTimeUs != null && programmeStartUs != null ->
+            programmeStartUs + start >= resumeAfter.endTimeUs
+        // A zero sequence is the sentinel for a different clock with no comparable position.
+        resumeAfter.endExclusive <= 0 || sequence < 0 -> false
+        else -> sequence >= resumeAfter.endExclusive - starts.indexOf(start)
+    }
+    return start.takeIf { safe }
+}
+
 internal fun retryAtNormalOffset(extended: Boolean, started: Boolean, status: Int?): Boolean =
     extended && !started && (status == 404 || status == 410)
 

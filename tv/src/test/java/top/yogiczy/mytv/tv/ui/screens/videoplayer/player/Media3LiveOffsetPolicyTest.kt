@@ -50,6 +50,30 @@ class Media3LiveOffsetPolicyTest {
     }
 
     @Test
+    fun expiredPositionUsesNewlyPublishedBatchesWithoutSeekingBackIntoPlayedMedia() {
+        fun select(
+            position: Long = -4_136L, queued: Long = 0, resume: LiveEdge? = null,
+            programme: Long? = null, count: Int = 30, normal: Long = 54_000_000L, lowRam: Boolean = false,
+        ) = expiredWindowStartUs(
+            position, queued, count * 2_000_000L, normal, (0 until count).map { it * 2_000_000L },
+            lowRam, resume, 22, programme,
+        )
+        assertEquals(36_000_000L, select())
+        assertEquals(40_000_000L, select(lowRam = true))
+        assertNull(select(normal = 36_000_000L))
+        assertNull(select(queued = 1_000))
+        assertNull(select(position = 42_000))
+        assertNull(select(position = -30))
+        assertNull(select(position = Long.MIN_VALUE + 1))
+        assertNull(select(count = 16, normal = 26_000_000L))
+        assertEquals(36_000_000L, select(resume = LiveEdge(40, null)))
+        assertNull(select(resume = LiveEdge(41, null)))
+        assertEquals(36_000_000L, select(resume = LiveEdge(0, 136_000_000L), programme = 100_000_000L))
+        assertNull(select(resume = LiveEdge(0, 137_000_000L), programme = 100_000_000L))
+        assertNull(select(resume = LiveEdge(0, 136_000_000L)))
+    }
+
+    @Test
     fun nowProxyUsesThreePublishedSegmentsWithoutOverridingCaptionsOrDirectPlayback() {
         assertEquals(30_000L, liveTargetForPlayback(true, null, nowNewsProxy = true))
         assertEquals(8_000L, liveTargetForPlayback(true, 8_000L, nowNewsProxy = true))
