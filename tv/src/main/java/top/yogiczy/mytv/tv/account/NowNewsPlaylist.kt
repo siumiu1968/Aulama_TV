@@ -99,7 +99,7 @@ internal class NowNewsPlaylist(
             window = bucket
         }
         val builder = request.newBuilder().url(active).removeHeader("Authorization")
-        AulamaPlaybackAuthorization.headersFor(active, playlistEntry = original).forEach { (key, value) -> builder.header(key, value) }
+        AulamaPlaybackAuthorization.headersFor(active).forEach { (key, value) -> builder.header(key, value) }
         return builder.build()
     }
 

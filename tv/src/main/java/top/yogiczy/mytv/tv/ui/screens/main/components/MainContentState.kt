@@ -1828,6 +1828,7 @@ class MainContentState(
                 transportAttempts = AulamaPlaybackPolicy.appendRelayBackups(
                     currentPlaybackCandidate(), directRoute.url, ranked, AulamaAccount.manager.isSuperAdmin(),
                 ) ?: return@launch
+                AulamaPlaybackAuthorization.keepForPlayback(transportAttempts)
                 return@launch
             }
             transportAttempts = if (resumeTransport == null) ranked else ranked.sortedBy { it.id != resumeTransport }
@@ -1870,6 +1871,7 @@ class MainContentState(
             transportAttempts = AulamaPlaybackPolicy.candidates(directRoute.url, false, emptyList())
             transportAttemptCursor = 0
         }
+        AulamaPlaybackAuthorization.keepForPlayback(transportAttempts)
         clearRecoveryPlan()
         val attempt = transportAttempts.getOrNull(transportAttemptCursor)
             ?: AulamaPlaybackPolicy.candidates(directRoute.url, false, emptyList()).single()

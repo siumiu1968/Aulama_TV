@@ -106,6 +106,7 @@ class NowNewsPlaylistTest {
         auth.clear()
         try {
             auth.bind(original, "fixture")
+            auth.keepForPlayback(AulamaPlaybackPolicy.candidates(NOW_NEWS_ENTRY, true, listOf(original)))
             val session = checkNotNull(auth.sessionFor(original.url))
             var window = 0
             val playlist = NowNewsPlaylist(original.url, original.id, { window * 10_000L }) {
@@ -127,6 +128,49 @@ class NowNewsPlaylistTest {
             assertNull(auth.sessionFor(original.url))
             auth.clear()
             assertTrue(session.headers().isEmpty())
+        } finally {
+            auth.clear()
+        }
+    }
+
+    @Test fun rotatingSignedRegionDoesNotEvictTheUntriedBearerBackup() {
+        val auth = AulamaPlaybackAuthorization
+        val standby = AulamaPlanCandidate(
+            "jp_relay", "JP", "https://aulama.org/hermes-api/iptv/hls?entry=1",
+            AulamaCandidateAuthorization.BEARER, AulamaPlaybackTransport.RELAY,
+        )
+        val signed = AulamaPlanCandidate(
+            "sg_relay", "SG", relay,
+            AulamaCandidateAuthorization.NONE, AulamaPlaybackTransport.RELAY,
+        )
+        val plan = AulamaPlaybackPolicy.candidates(NOW_NEWS_ENTRY, true, listOf(signed, standby))
+        auth.clear()
+        try {
+            auth.bind(standby, "before")
+            auth.keepForPlayback(plan)
+            val originalSession = checkNotNull(auth.sessionFor(standby.url))
+            var window = 0
+            val playlist = NowNewsPlaylist(relay, signed.id, { window * 10_000L }) {
+                val token = if (window < 60) "before" else "after"
+                if (window == 60) auth.renew("before", "after")
+                auth.bind(standby.copy(url = standby.url + "&window=$window"), token)
+                candidate("$relay%2F$window").copy(id = signed.id)
+            }
+            repeat(80) {
+                window++
+                assertNull(playlist.refresh(request(relay)).header("Authorization"))
+            }
+            assertSame(originalSession, auth.sessionFor(standby.url))
+            assertEquals("Bearer after", auth.headersFor(standby.url)["Authorization"])
+            assertNull(auth.sessionFor(standby.url + "&window=1"))
+            auth.keepForPlayback(emptyList())
+            repeat(32) { auth.bind(standby.copy(url = standby.url + "&other=$it"), "after") }
+            assertNull(auth.sessionFor(standby.url))
+            auth.keepForPlayback(plan)
+            assertNull(auth.sessionFor(standby.url))
+            auth.bind(standby, "new-account")
+            assertTrue(originalSession.headers().isEmpty())
+            assertNotSame(originalSession, auth.sessionFor(standby.url))
         } finally {
             auth.clear()
         }

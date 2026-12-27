@@ -6,6 +6,7 @@ import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 internal object AulamaPlaybackAuthorization {
     private const val maxEntries = 32
     private val authorizedUrls = linkedSetOf<String>()
+    private val playbackUrls = mutableSetOf<String>()
     private var session: RelaySession? = null
 
     // Hold the session that authorized this player, not a snapshot of the login
@@ -47,7 +48,7 @@ internal object AulamaPlaybackAuthorization {
             candidate.authorization != AulamaCandidateAuthorization.BEARER ||
             !AulamaSyncProtocol.isTrustedBearerTarget(candidate.url)
         ) {
-            authorizedUrls.remove(candidate.url)
+            clearForUrl(candidate.url)
             return
         }
         if (session?.token != accessToken) {
@@ -55,25 +56,36 @@ internal object AulamaPlaybackAuthorization {
             session = RelaySession(accessToken)
         }
         authorizedUrls.add(candidate.url)
-        if (authorizedUrls.size > maxEntries) authorizedUrls.remove(authorizedUrls.first())
+        if (authorizedUrls.size > maxEntries) {
+            authorizedUrls.remove(authorizedUrls.first { it !in playbackUrls })
+        }
+    }
+
+    // A rolling playlist can issue more than 32 tickets while the player
+    // still uses the original plan for retries and regional failover. Protect
+    // existing grants only. This must never authorize a new URL or session.
+    @Synchronized
+    fun keepForPlayback(plan: List<AulamaPlaybackCandidate>) {
+        playbackUrls.clear()
+        for (candidate in plan) {
+            if (candidate.transport == AulamaPlaybackTransport.RELAY &&
+                candidate.authorization == AulamaCandidateAuthorization.BEARER &&
+                candidate.url in authorizedUrls
+            ) playbackUrls.add(candidate.url)
+            if (playbackUrls.size >= maxEntries - 1) break
+        }
     }
 
     @Synchronized
-    fun headersFor(url: String, playlistEntry: String? = null): Map<String, String> {
+    fun headersFor(url: String): Map<String, String> {
         if (!AulamaSyncProtocol.isTrustedBearerTarget(url)) return emptyMap()
-        val grant = sessionFor(url) ?: return emptyMap()
-        // Each live window has a different signed URL. A player retry still uses
-        // the original entry for segment headers. Keep it recent only if this
-        // session already granted both URLs. Never restore a revoked entry.
-        if (playlistEntry != null && authorizedUrls.remove(playlistEntry)) {
-            authorizedUrls.add(playlistEntry)
-        }
-        return grant.headers()
+        return sessionFor(url)?.headers().orEmpty()
     }
 
     @Synchronized
     fun clearForUrl(url: String) {
         authorizedUrls.remove(url)
+        playbackUrls.remove(url)
     }
 
     @Synchronized
@@ -81,6 +93,7 @@ internal object AulamaPlaybackAuthorization {
         session?.revoke()
         session = null
         authorizedUrls.clear()
+        playbackUrls.clear()
     }
 }
 
