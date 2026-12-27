@@ -11,6 +11,17 @@ import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackMode
 
 class VideoPlayerFallbackPolicyTest {
+    @Test fun aLiveDecoderSwitchAfterLosingPictureDoesNotStartAnotherColdTune() {
+        assertEquals(7_000L, decoderSwitchTimeoutMs(30_000L, interrupted = true) { true })
+        assertEquals(7_000L, decoderSwitchTimeoutMs(15_000L, interrupted = true) { true })
+        assertEquals(5_000L, decoderSwitchTimeoutMs(5_000L, interrupted = true) { true })
+    }
+
+    @Test fun coldDecoderStartsAndTheLastUsableRouteKeepTheirOriginalTimeout() {
+        assertEquals(30_000L, decoderSwitchTimeoutMs(30_000L, interrupted = false) { error("cold tune") })
+        assertEquals(30_000L, decoderSwitchTimeoutMs(30_000L, interrupted = true) { false })
+    }
+
     @Test fun aRecoveredLiveStreamIsNotInterruptedByTheMinuteCheck() {
         val policy = IptvPlaybackHealthPolicy
         var window = policy.onFirstFrame(policy.start(0), 0)

@@ -162,6 +162,12 @@ internal fun missingRelayPicture(
     playing: Boolean, buffering: Boolean, width: Int, height: Int, hasBackup: Boolean,
 ): Boolean = playing && !buffering && width > 0 && height > 0 && hasBackup
 
+internal fun decoderSwitchTimeoutMs(
+    previousMs: Long, interrupted: Boolean, liveFallback: () -> Boolean,
+): Long = if (interrupted && liveFallback()) {
+    minOf(previousMs, IptvPlaybackHealthPolicy.liveRecoveryTimeoutMs)
+} else previousMs
+
 internal fun shouldTryFirstFrameDecoderFallback(
     quality: ChannelQuality?,
     videoWidth: Int,
@@ -885,6 +891,11 @@ class VideoPlayerState(
         // second queued native callback cannot consume another mode or jump to terminal state.
         activePlayerSession += 1
         bufferingHealthJob?.cancel()
+        // The picture already stalled. A replacement decoder must share
+        // the live recovery budget instead of another 30 s cold start.
+        currentFirstFrameTimeoutMs = decoderSwitchTimeoutMs(currentFirstFrameTimeoutMs, interrupted) {
+            liveOffsetTargetMs == null && hasLiveFallback()
+        }
         resetPlaybackHealthWindow()
         degradedReported = false
         hasRenderedFirstFrame = false
