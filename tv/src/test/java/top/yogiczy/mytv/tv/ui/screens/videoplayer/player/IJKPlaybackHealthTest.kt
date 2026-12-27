@@ -20,6 +20,25 @@ class IJKPlaybackHealthTest {
     }
 
     @Test
+    fun silentDecoderRequiresTheSameNonEmptyQueueDownToTheByte() {
+        val monitor = IjkFrozenVideo()
+        fun sample(packets: Long, bytes: Long, duration: Long = 15880L) =
+            monitor.unchanged(0f, 0f, 0f, 3002L, duration, packets, bytes)
+        assertFalse(sample(788, 15430555, 15760))
+        assertFalse(sample(793, 15680935, 15860))
+        assertFalse(sample(794, 15729751))
+        repeat(3) { assertTrue(sample(794, 15729751)) }
+        assertFalse(sample(794, 15729752))
+        assertFalse(sample(793, 15729752))
+        assertFalse(sample(793, 15729752, 15860))
+        repeat(4) { assertFalse(sample(0, 0)) }
+        repeat(4) { assertFalse(sample(794, 0)) }
+        repeat(4) { assertFalse(sample(0, 15729751)) }
+        monitor.reset()
+        assertFalse(sample(794, 15729751))
+    }
+
+    @Test
     fun missingCountersAndEmptyQueuesDoNotProveVideoIsFrozen() {
         val monitor = IjkFrozenVideo()
         repeat(6) {
