@@ -343,6 +343,7 @@ class MainContentState(
     }
     private val hdrFallbackNotifiedChannels = mutableSetOf<String>()
 
+    private var hideChannelInfoJob: Job? = null
     private var _isTempChannelScreenVisible by mutableStateOf(false)
     var isTempChannelScreenVisible
         get() = _isTempChannelScreenVisible
@@ -464,14 +465,15 @@ class MainContentState(
             if (currentPlaybackTransport() == AulamaPlaybackTransport.DIRECT) {
                 settingsViewModel.iptvPlayableHostList += getUrlHost(route.url)
             }
-            coroutineScope.launch {
+            // A rapid left/right sequence may return to the same source before its old timer fires.
+            hideChannelInfoJob?.cancel()
+            hideChannelInfoJob = coroutineScope.launch {
                 val name = _currentChannel.name
                 val urlIdx = _currentChannelUrlIdx
                 delay(Constants.UI_TEMP_CHANNEL_SCREEN_SHOW_DURATION)
                 if (name == _currentChannel.name && urlIdx == _currentChannelUrlIdx) {
                     _isTempChannelScreenVisible = false
-                    settingsViewModel.setIptvChannelUrlIdx(_currentChannel.name, _currentChannelUrlIdx)
-//                    settingsViewModel.iptvChannelUrlIdx[_currentChannel.name]= _currentChannelUrlIdx
+                    settingsViewModel.setIptvChannelUrlIdx(name, urlIdx)
                 }
             }
         }
@@ -1677,6 +1679,7 @@ class MainContentState(
         routeSuccessRecorded = false
         val directRoute = withPlaybackProgramme(baseRoute)
 
+        hideChannelInfoJob?.cancel()
         _isTempChannelScreenVisible = true
         routeStartedAt = System.currentTimeMillis()
         lastFailureHandledKey = null
@@ -2124,11 +2127,10 @@ class MainContentState(
         changeCurrentChannel(getNextChannel())
     }
 
-    fun changeCurrentChannelToNextRoute(): Boolean {
-        val routeCount = _currentChannel.routes.size
-        if (routeCount <= 1) return false
-
-        val nextRouteIdx = (_currentChannelUrlIdx + 1) % routeCount
+    fun stepCurrentChannelRoute(forward: Boolean): Boolean {
+        val nextRouteIdx = routeSelection.adjacentIndex(
+            _currentChannelUrlIdx, _currentChannel.routes.size, forward,
+        ) ?: return false
         changeCurrentChannel(
             channel = _currentChannel,
             urlIdx = nextRouteIdx,
