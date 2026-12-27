@@ -44,7 +44,7 @@ fun AgreementScreen(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(40.dp),
     ) {
-        AulamaBrandLogo(modifier = Modifier.width(204.dp))
+        AulamaBrandLogo(width = 204.dp)
         CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) {
             TvLazyColumn(
                 modifier = Modifier.weight(1f).tvPanel().padding(horizontal = 24.dp),

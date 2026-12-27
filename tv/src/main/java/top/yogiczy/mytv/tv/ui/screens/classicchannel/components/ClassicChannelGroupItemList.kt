@@ -101,7 +101,7 @@ fun ClassicChannelGroupItemList(
 
     Column(modifier = modifier.width(148.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.07f))) {
         Box(Modifier.height(64.dp).padding(start = 24.dp), contentAlignment = Alignment.CenterStart) {
-            AulamaBrandLogo(Modifier.width(96.dp))
+            AulamaBrandLogo()
         }
         TvLazyColumn(
             modifier = Modifier.fillMaxWidth()
