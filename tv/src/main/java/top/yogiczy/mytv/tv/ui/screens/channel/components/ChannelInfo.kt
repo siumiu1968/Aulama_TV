@@ -80,7 +80,7 @@ fun ChannelInfo(
     val detail = buildList {
         if (isInTimeShiftProvider()) add("時移")
         if (replay != null) add("回放")
-        if (channel.routes.size > 1) add("線路 ${index + 1}")
+        if (channel.routes.size > 1 && route != null) add("線路 ${index + 1}/${channel.routes.size}")
         if (meta.videoHeight > 0) {
             add(if (meta.videoHeight == 2160) "4K UHD" else "${meta.videoHeight}p")
         } else if (route != null && route.quality.rank > 0) add(route.quality.label)

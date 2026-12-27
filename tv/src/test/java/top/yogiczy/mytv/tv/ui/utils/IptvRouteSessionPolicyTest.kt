@@ -6,6 +6,28 @@ import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 
 class IptvRouteSessionPolicyTest {
     @Test
+    fun shortPressStepsBothWaysInListOrderWithoutChangingThePin() {
+        val policy = IptvRouteSessionPolicy()
+        policy.selectManual(3)
+        assertEquals(4, policy.adjacentIndex(0, 5, forward = false))
+        assertEquals(0, policy.adjacentIndex(4, 5, forward = true))
+        assertEquals(2, policy.adjacentIndex(3, 5, forward = false))
+        assertEquals(4, policy.adjacentIndex(3, 5, forward = true))
+        assertEquals(3, policy.manualRouteIndex)
+    }
+
+    @Test
+    fun shortPressCannotRetuneSingleSourceOrStaleChannels() {
+        val policy = IptvRouteSessionPolicy()
+        for (forward in listOf(false, true)) {
+            assertNull(policy.adjacentIndex(0, 0, forward))
+            assertNull(policy.adjacentIndex(0, 1, forward))
+            assertNull(policy.adjacentIndex(-1, 3, forward))
+            assertNull(policy.adjacentIndex(3, 3, forward))
+        }
+    }
+
+    @Test
     fun switchingBackToAutomaticReranksSourcesUnlessManuallyPinned() {
         val policy = IptvRouteSessionPolicy()
         assertEquals(2, policy.sourceOnTransportChange(2, automatic = false))
