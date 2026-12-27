@@ -288,6 +288,16 @@ fun MainContent(
         }
     }
 
+    fun stepLiveRoute(forward: Boolean) {
+        if (channelNumberSelectState.channelNumber.isNotEmpty() ||
+            mainContentState.currentPlaybackEpgProgramme != null
+        ) return
+        if (mainContentState.stepCurrentChannelRoute(forward)) {
+            pendingSelectJob.value?.cancel()
+            pendingSelectJob.value = null
+        }
+    }
+
     val globalInputModifier = if (!menuVisible && videoPlayerState.hasTerminalRetry) {
         Modifier.captureBackKey { mainContentState.isChannelScreenVisible = true }
             .handleKeyEvents(
@@ -334,7 +344,7 @@ fun MainContent(
                         if (pendingJob?.isActive == true) {
                             pendingJob.cancel()
                             pendingSelectJob.value = null
-                            if (!mainContentState.changeCurrentChannelToNextRoute()) {
+                            if (!mainContentState.stepCurrentChannelRoute(forward = true)) {
                                 mainContentState.isChannelScreenVisible = true
                             }
                         } else {
@@ -354,6 +364,8 @@ fun MainContent(
                     mainContentState.isQuickOpScreenVisible = true
                 },
                 onSettings = { mainContentState.isQuickOpScreenVisible = true },
+                onLeft = { stepLiveRoute(forward = false) },
+                onRight = { stepLiveRoute(forward = true) },
                 onLongLeft = { mainContentState.isEpgScreenVisible = true },
                 onLongRight = { mainContentState.isChannelUrlScreenVisible = true },
                 onLongDown = { mainContentState.isVideoPlayerControllerScreenVisible = true },
