@@ -121,7 +121,7 @@ fun UpdateContent(
                         color = Color(0xFF98DDFF),
                     )
                 }
-                AulamaBrandLogo(Modifier.width(95.dp))
+                AulamaBrandLogo(width = 95.dp)
             }
             if (notes.isNotEmpty()) {
                 Column(
