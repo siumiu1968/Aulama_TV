@@ -3,7 +3,10 @@ package top.yogiczy.mytv.tv.account
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Request
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,7 +104,59 @@ class AulamaAccountManagerTokenTest {
         assertEquals(6, calls)
     }
 
+    @Test
+    fun activeRelayUpdatesChildRequestsAcrossRenewalsWithoutRetuning() = runBlocking {
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+        manager.accessToken()
+        val relay = manager.playbackCandidates("https://source.example/live", null, null).first().url
+        val session = checkNotNull(AulamaPlaybackAuthorization.sessionFor(relay))
+        val segment = Request.Builder().url("https://aulama.org/hermes-api/iptv/proxy?sig=sample")
+            .header("Authorization", "Bearer access-1").build()
+        assertSame(segment, session.forRequest(segment))
+        for (i in 2..3) {
+            manager.accessToken(forceRefresh = true)
+            val signed = session.forRequest(segment)
+            assertEquals("Bearer access-$i", signed.header("Authorization"))
+            assertEquals(segment.url, signed.url)
+            assertEquals("Bearer access-$i", AulamaPlaybackAuthorization.headersFor(relay)["Authorization"])
+        }
+        assertEquals(1, gateway.planCount)
+        val unsigned = segment.newBuilder().removeHeader("Authorization").build()
+        assertSame(unsigned, session.forRequest(unsigned))
+        val external = segment.newBuilder().url("https://example.org/part").build()
+        assertNull(session.forRequest(external).header("Authorization"))
+        manager.logout()
+        assertNull(session.forRequest(segment).header("Authorization"))
+        store.save("new-login")
+        manager.accessToken()
+        manager.playbackCandidates("https://source.example/live", null, null)
+        assertNull(session.forRequest(segment).header("Authorization"))
+        assertEquals("Bearer access-4", AulamaPlaybackAuthorization.headersFor(relay)["Authorization"])
+        manager.logout()
+    }
+
+    @Test
+    fun roleOrAccountChangesRevokeAnExistingRelay() = runBlocking {
+        for (changedOwner in listOf(false, true)) {
+            val gateway = FakeGateway()
+            val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+            val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+            manager.accessToken()
+            val relay = manager.playbackCandidates("https://source.example/live", null, null).first().url
+            val session = checkNotNull(AulamaPlaybackAuthorization.sessionFor(relay))
+            if (changedOwner) gateway.owner = "owner-2" else gateway.admin = false
+            manager.accessToken(forceRefresh = true)
+            assertTrue(session.headers().isEmpty())
+            assertTrue(AulamaPlaybackAuthorization.headersFor(relay).isEmpty())
+            manager.logout()
+        }
+    }
+
     private class FakeGateway : AulamaAccountGateway {
+        var owner = "owner-1"
+        var admin = true
         var planCount = 0
         var refreshCount = 0
 
@@ -124,11 +179,11 @@ class AulamaAccountManagerTokenTest {
 
         override suspend fun getProfile(accessToken: String): AulamaAccountProfile =
             AulamaAccountProfile(
-                id = "owner-1",
+                id = owner,
                 email = "owner@example.com",
                 displayName = "Owner",
-                role = "super_admin",
-                isSuperAdmin = true,
+                role = if (admin) "super_admin" else "user",
+                isSuperAdmin = admin,
             )
 
         override suspend fun getSync(accessToken: String): AulamaSyncDocument = error("Not used")

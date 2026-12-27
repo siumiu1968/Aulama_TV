@@ -69,7 +69,7 @@ internal class AulamaAccountManager(
 
     private var operationJob: Job? = null
     private var refreshJob: Job? = null
-    private var accessToken: String? = null
+    @Volatile private var accessToken: String? = null
     private var accessTokenExpiresAtMs: Long = 0L
     private val tokenMutex = Mutex()
 
@@ -280,7 +280,9 @@ internal class AulamaAccountManager(
                 currentCoroutineContext().ensureActive()
                 // A cancelled request or a response from a previous login must not
                 // repopulate the authorization map after the session has changed.
-                if (session !== _state.value || !isSuperAdmin()) return@withAccessToken emptyList()
+                if (session !== _state.value || !isSuperAdmin() || token != accessToken) {
+                    return@withAccessToken emptyList()
+                }
                 resolved.forEach { AulamaPlaybackAuthorization.bind(it, token) }
                 resolved
             }.orEmpty()
@@ -454,6 +456,15 @@ internal class AulamaAccountManager(
             return@withLock null
         } catch (_: IOException) {
             currentProfile
+        }
+        if (currentToken != null) {
+            if (currentProfile?.isSuperAdmin == true && profile?.isSuperAdmin == true &&
+                currentProfile.id == profile.id
+            ) {
+                AulamaPlaybackAuthorization.renew(currentToken, tokens.accessToken)
+            } else {
+                AulamaPlaybackAuthorization.clear()
+            }
         }
         if (profile != null) {
             _state.value = AulamaAccountState.SignedIn(profile)

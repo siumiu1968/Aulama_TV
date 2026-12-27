@@ -62,7 +62,6 @@ import top.yogiczy.mytv.tv.account.StrictAulamaHttpClient
 import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
 import top.yogiczy.mytv.tv.account.needsNowNewsRefresh
 import top.yogiczy.mytv.tv.account.NowNewsPlaylist
-import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 import java.util.concurrent.TimeUnit
 import java.security.cert.CertificateException
 import java.security.cert.CertPathValidatorException
@@ -381,14 +380,21 @@ class Media3VideoPlayer(
             .apply { playWhenReady = false }
     }
     private fun dataSourceFactory(route: ChannelRoute): DefaultDataSource.Factory {
-        val requestHeaders = route.aulamaRequestHeaders()
-        val isRelay = route.relayHls || AulamaPlaybackAuthorization.headersFor(route.url).isNotEmpty() || route.url.toHttpUrlOrNull()?.let {
+        val session = AulamaPlaybackAuthorization.sessionFor(route.url)
+        val requestHeaders = route.requestHeaders + session?.headers().orEmpty()
+        val isRelay = route.relayHls || session != null || route.url.toHttpUrlOrNull()?.let {
             it.isHttps && it.host == "aulama.org" && it.port == 443 &&
                 it.encodedPath == "/hermes-api/iptv/hls"
         } == true
         val base = if (isRelay) relayHttpClient else mediaHttpClient
-        val transport = if (route.needsNowNewsRefresh) {
-            base.newBuilder().addInterceptor(NowNewsPlaylist(route.url, route.nowNewsRelayId)).build()
+        val transport = if (route.needsNowNewsRefresh || session != null) {
+            base.newBuilder().apply {
+                if (route.needsNowNewsRefresh) addInterceptor(NowNewsPlaylist(route.url, route.nowNewsRelayId))
+                // Also covers media requests and prefetches made from an older playlist.
+                if (session != null) addNetworkInterceptor { chain ->
+                    chain.proceed(session.forRequest(chain.request()))
+                }
+            }.build()
         } else base
         prefetch?.update(emptyList())
         val unmetered = runCatching {
