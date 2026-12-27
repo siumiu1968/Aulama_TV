@@ -95,6 +95,43 @@ class NowNewsPlaylistTest {
         assertEquals(2, calls)
     }
 
+    @Test fun rotatingPlaylistsRetainOnlyPreviouslyGrantedPlaybackEntryForRecovery() {
+        val auth = AulamaPlaybackAuthorization
+        val base = "https://aulama.org/hermes-api/iptv/hls?window="
+        fun grant(index: Int) = AulamaPlanCandidate(
+            "jp_relay", "JP", "$base$index", AulamaCandidateAuthorization.BEARER,
+            AulamaPlaybackTransport.RELAY,
+        )
+        val original = grant(0)
+        auth.clear()
+        try {
+            auth.bind(original, "fixture")
+            val session = checkNotNull(auth.sessionFor(original.url))
+            var window = 0
+            val playlist = NowNewsPlaylist(original.url, original.id, { window * 10_000L }) {
+                val active = grant(window)
+                auth.bind(active, "fixture")
+                candidate(active.url).copy(id = active.id)
+            }
+            repeat(48) {
+                window++
+                val refreshed = playlist.refresh(request(original.url))
+                assertEquals("Bearer fixture", refreshed.header("Authorization"))
+            }
+            // Media3 rebuilds its segment data source from the original route after a stall.
+            assertSame(session, auth.sessionFor(original.url))
+            assertNull(auth.sessionFor(grant(1).url))
+            auth.clearForUrl(original.url)
+            window++
+            playlist.refresh(request(original.url))
+            assertNull(auth.sessionFor(original.url))
+            auth.clear()
+            assertTrue(session.headers().isEmpty())
+        } finally {
+            auth.clear()
+        }
+    }
+
     @Test fun invalidPlanCannotSendPlaybackCredentialsElsewhere() {
         for (result in listOf(null, candidate("https://other.example/iptv/proxy"),
             candidate(relay).copy(id = "sg_relay"), candidate(relay).copy(transport = AulamaPlaybackTransport.DIRECT))) {

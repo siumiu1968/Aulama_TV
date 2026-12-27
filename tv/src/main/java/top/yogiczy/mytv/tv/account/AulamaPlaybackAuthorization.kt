@@ -59,9 +59,16 @@ internal object AulamaPlaybackAuthorization {
     }
 
     @Synchronized
-    fun headersFor(url: String): Map<String, String> {
+    fun headersFor(url: String, playlistEntry: String? = null): Map<String, String> {
         if (!AulamaSyncProtocol.isTrustedBearerTarget(url)) return emptyMap()
-        return sessionFor(url)?.headers().orEmpty()
+        val grant = sessionFor(url) ?: return emptyMap()
+        // Each live window has a different signed URL. A player retry still uses
+        // the original entry for segment headers. Keep it recent only if this
+        // session already granted both URLs. Never restore a revoked entry.
+        if (playlistEntry != null && authorizedUrls.remove(playlistEntry)) {
+            authorizedUrls.add(playlistEntry)
+        }
+        return grant.headers()
     }
 
     @Synchronized
