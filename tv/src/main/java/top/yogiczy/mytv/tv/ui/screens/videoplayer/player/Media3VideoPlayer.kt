@@ -181,13 +181,24 @@ internal fun updatedLiveOffsetAdjustmentAttempts(
 // AudioTrack may report the same short interruption for several consecutive writes.
 // Count distinct episodes, while allowing sustained starvation to trigger recovery.
 internal class AudioUnderrunWindow {
-    private val samples = ArrayDeque<Long>()
+    private data class Sample(val timeMs: Long, val rendered: Int?)
+    private val samples = ArrayDeque<Sample>()
     fun clear() = samples.clear()
-    fun record(nowMs: Long): Int {
-        while (samples.isNotEmpty() && nowMs - samples.first() > 15_000L) samples.removeFirst()
-        if (samples.isNotEmpty() && nowMs - samples.last() < 1_000L) return 0
-        samples.addLast(nowMs)
+    fun record(nowMs: Long, rendered: Int? = null): Int {
+        while (samples.isNotEmpty() && nowMs - samples.first().timeMs > 15_000L) samples.removeFirst()
+        if (samples.isNotEmpty() && nowMs - samples.last().timeMs < 1_000L) return 0
+        samples.addLast(Sample(nowMs, rendered))
         return samples.size
+    }
+
+    fun shouldRecover(queuedMs: Long): Boolean {
+        if (samples.size < 3) return false
+        // A short AudioTrack scheduling burst can occur with many playable
+        // segments still queued. Only give it extra time while video advances.
+        if (samples.size >= 5 || queuedMs < 4_000L) return true
+        val previous = samples[samples.lastIndex - 1].rendered ?: return true
+        val current = samples.last().rendered ?: return true
+        return current <= previous
     }
 }
 
@@ -973,14 +984,18 @@ class Media3VideoPlayer(
                 !videoPlayer.isPlaying ||
                 videoPlayer.playbackState != Player.STATE_READY
             ) return
-            val count = recentAudioUnderruns.record(eventTime.realtimeMs)
+            val rendered = if (startedLive) videoPlayer.videoDecoderCounters?.run {
+                ensureUpdated()
+                renderedOutputBufferCount
+            } else null
+            val count = recentAudioUnderruns.record(eventTime.realtimeMs, rendered)
             if (count == 0) return
             log.w(
                 "Audio underrun: bufferSize=$bufferSize, bufferSizeMs=$bufferSizeMs, " +
                     "elapsedSinceLastFeedMs=$elapsedSinceLastFeedMs, " +
                     "samples=$count",
             )
-            if (count >= AUDIO_UNDERRUN_LIMIT) {
+            if (recentAudioUnderruns.shouldRecover(videoPlayer.totalBufferedDuration)) {
                 playbackHealthReported = true
                 triggerPlaybackDegraded("audio-underrun")
             }
@@ -1099,7 +1114,6 @@ class Media3VideoPlayer(
         private const val LIVE_OFFSET_TOLERANCE_MS = 600L
         private const val MAX_LIVE_OFFSET_ADJUSTMENT_ATTEMPTS = 4
         private const val MAX_RECOVERABLE_ERROR_RETRIES = 1
-        private const val AUDIO_UNDERRUN_LIMIT = 3
         internal fun requiresTvbHlsSession(route: ChannelRoute): Boolean =
             isTvbHlsSessionUrl(route.url)
     }
