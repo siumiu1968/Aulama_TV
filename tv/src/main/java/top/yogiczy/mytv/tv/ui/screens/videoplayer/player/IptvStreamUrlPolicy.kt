@@ -26,8 +26,15 @@ internal fun isLikelyHlsStreamUrl(url: String): Boolean {
 }
 
 // Picking the feed with the remote does not choose a decoder.
-internal fun ChannelRoute.supportsLiveHlsBuffer(isLive: Boolean): Boolean =
-    isLive && quality != ChannelQuality.UHD_4K && isLikelyHlsStreamUrl(url)
+internal fun ChannelRoute.prefersMedia3ForLive(isLive: Boolean): Boolean {
+    if (!isLive || quality == ChannelQuality.UHD_4K) return false
+    if (isLikelyHlsStreamUrl(url)) return true
+
+    // HTTP FLV uses Media3's progressive extractor, never the HLS playlist path.
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    return (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) &&
+        !uri.host.isNullOrEmpty() && uri.rawPath?.endsWith(".flv", ignoreCase = true) == true
+}
 
 internal fun isTvbHlsSessionUrl(url: String): Boolean =
     runCatching { URI(url).host }
