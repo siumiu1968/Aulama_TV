@@ -6,6 +6,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveVideoStartTest {
+    @Test fun aGuardedPictureWaitingForMoreMediaIsNotADecoderFailure() {
+        val gate = LiveVideoStart()
+        val floor = LiveEdge(10L, null)
+        assertFalse(gate.awaitingLiveSupply(floor))
+        assertFalse(gate.update(rendered = true, playing = false))
+        assertTrue(gate.awaitingLiveSupply(floor))
+        assertFalse(gate.awaitingLiveSupply(null))
+        assertTrue(gate.update(rendered = false, playing = true))
+        assertFalse(gate.awaitingLiveSupply(floor))
+        assertFalse(gate.update(rendered = false, playing = false))
+        assertFalse(gate.awaitingLiveSupply(floor))
+    }
+
     @Test fun liveIoRecoveryCannotRewindToTheOldDefault() {
         val gate = LiveVideoStart()
         assertFalse(gate.wouldReplay(true, 21_856, 8_000))

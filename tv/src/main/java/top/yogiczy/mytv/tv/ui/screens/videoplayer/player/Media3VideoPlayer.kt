@@ -256,6 +256,10 @@ internal class LiveVideoStart {
     private var expiredSamples = 0
     private var recoveredWindow = false
 
+    // A guarded opening can have just one new segment. Its first image
+    // proves decoding works, even before the buffer can start the clock.
+    fun awaitingLiveSupply(resumeAfter: LiveEdge?) = picture && !started && resumeAfter != null
+
     // A sliding live playlist can evict the stalled position before ExoPlayer
     // reports BEHIND_LIVE_WINDOW. Ignore a single playlist timestamp correction
     // and never discard buffered video. Keep the regular error retry in reserve.
@@ -368,7 +372,8 @@ class Media3VideoPlayer(
     internal var bufferBatchedRelay = false
     internal var liveGuard: LivePlaylistGuard? = null
     private var liveParser: LivePlaylistParser? = null
-    internal fun markFailedWindow() { if (startedLive) liveParser?.markFailed() }
+    internal val awaitingLiveSupply get() = liveStart.awaitingLiveSupply(liveParser?.opening?.resumeAfter)
+    internal fun markFailedWindow() { if (startedLive || awaitingLiveSupply) liveParser?.markFailed() }
     internal fun stalledPlaylist(durationMs: Long) = startedLive && liveParser?.unchangedFor(durationMs) == true
     private var reserveSource: ReservedLiveSource? = null
     private var startupPolicy = StartupHandshakePolicy(relay = false)
@@ -736,6 +741,12 @@ class Media3VideoPlayer(
                     return
                 }
                 ExpiredLiveRecovery.Action.NORMAL -> Unit
+            }
+            if (awaitingLiveSupply && (ex.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                    ex.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
+            ) {
+                triggerPlaybackDegraded("playlist-stuck")
+                return
             }
             if (liveStart.switchStuckPlaylist(
                     live = activeLive,

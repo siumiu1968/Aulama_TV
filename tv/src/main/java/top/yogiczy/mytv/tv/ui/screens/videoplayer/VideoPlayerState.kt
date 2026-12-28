@@ -819,6 +819,18 @@ class VideoPlayerState(
                 delay(deadline - checkpoint)
             } else delay(deadline)
             if (generation != playbackGeneration || hasRenderedFirstFrame) return@launch
+            // Switching decoders here drops the HLS resume boundary and
+            // can reopen older segments. A new frame may start at any time.
+            if (isBuffering && (instance as? Media3VideoPlayer)?.awaitingLiveSupply == true) {
+                if (deadline < checkpoint) delay(checkpoint - deadline)
+                if (generation != playbackGeneration || hasRenderedFirstFrame ||
+                    !appInForeground || pausedByUser || hasTerminalRetry || degradedReported
+                ) return@launch
+                if ((instance as? Media3VideoPlayer)?.awaitingLiveSupply == true) {
+                    reportPlaybackDegraded("playlist-stuck")
+                    return@launch
+                }
+            }
             IptvPlaybackHealthPolicy.evaluate(
                 playbackHealthWindow,
                 System.currentTimeMillis(),
@@ -1128,10 +1140,13 @@ class VideoPlayerState(
             updateContinuousHealth()
             if (it) error = null
             if (!it) bufferingHealthJob?.cancel()
+            // READY can clear buffering just before onFirstFrame in the
+            // same callback batch. Only the startup watchdog owns its deadline.
+            if (!hasRenderedFirstFrame) return@onBuffering
             val now = System.currentTimeMillis()
             // Sustained but self-healing stalls used to leave the route ranked as
             // perfectly stable. Remember the pressure without interrupting recovery.
-            if (!it && appInForeground && hasRenderedFirstFrame && !degradedReported &&
+            if (!it && appInForeground && !degradedReported &&
                 IptvPlaybackHealthPolicy.recoveredSlowBuffer(playbackHealthWindow, now)
             ) onPlaybackIssueObservedListeners.forEach { listener -> listener("recovered-rebuffer") }
             playbackHealthWindow = IptvPlaybackHealthPolicy.onBuffering(
@@ -1139,13 +1154,8 @@ class VideoPlayerState(
                 buffering = it,
                 nowMs = now,
             )
-            IptvPlaybackHealthPolicy.evaluate(
-                playbackHealthWindow,
-                now,
-                currentFirstFrameTimeoutMs,
-            )
-                ?.let(::reportHealthDegradation)
-            if (acceptsSourceCallback() && it && hasRenderedFirstFrame && !degradedReported) {
+            IptvPlaybackHealthPolicy.evaluate(playbackHealthWindow, now)?.let(::reportHealthDegradation)
+            if (acceptsSourceCallback() && it && !degradedReported) {
                 scheduleLongRebufferEvaluation()
             }
         }
