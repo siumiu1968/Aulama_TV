@@ -1,6 +1,8 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 
 import java.net.URI
+import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
+import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 
 private const val TVB_AKAMAI_HOST = "prd-vcache.edge-global.akamai.tvb.com"
 private val EXTENSIONLESS_HLS_HOSTS = setOf(
@@ -22,6 +24,10 @@ internal fun isLikelyHlsStreamUrl(url: String): Boolean {
     ) return true
     return uri.host?.lowercase() in EXTENSIONLESS_HLS_HOSTS
 }
+
+// Picking the feed with the remote does not choose a decoder.
+internal fun ChannelRoute.supportsLiveHlsBuffer(isLive: Boolean): Boolean =
+    isLive && quality != ChannelQuality.UHD_4K && isLikelyHlsStreamUrl(url)
 
 internal fun isTvbHlsSessionUrl(url: String): Boolean =
     runCatching { URI(url).host }

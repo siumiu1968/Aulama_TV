@@ -23,7 +23,7 @@ import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveEdge
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveFeedGuards
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LivePlaylistGuard
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.RelayDrainMonitor
-import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.isLikelyHlsStreamUrl
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.supportsLiveHlsBuffer
 import top.yogiczy.mytv.tv.ui.utils.Configs
 import android.content.Intent
 import android.content.IntentFilter
@@ -1910,8 +1910,7 @@ class MainContentState(
             } else {
                 IptvRouteHealthStore.initialLiveMode(
                     learnedHealth,
-                    automaticHls = !isManualRoute && _currentPlaybackEpgProgramme == null &&
-                        route.quality != ChannelQuality.UHD_4K && isLikelyHlsStreamUrl(route.url),
+                    liveHls = route.supportsLiveHlsBuffer(isLive = _currentPlaybackEpgProgramme == null),
                     userChosePlayer = Configs.hasUserPlayerChoice,
                     sdk = Build.VERSION.SDK_INT,
                     previousAttempt = firstPassDirectModes[_currentChannelUrlIdx].takeIf { routeAttemptPass > 0 },

@@ -608,18 +608,18 @@ object IptvRouteHealthStore {
     internal fun learnedMode(health: IptvRouteHealth?): IptvPlaybackMode? = health?.preferredPlaybackMode
         ?.let { value -> runCatching { IptvPlaybackMode.valueOf(value) }.getOrNull() }
 
-    // Keep the learned decoder for this exact path. A fresh, automatic live HLS
+    // Keep the learned decoder for this exact path. A fresh live HLS
     // session on current Android can use Media3's fragment buffer immediately.
     internal fun initialLiveMode(
         health: IptvRouteHealth?,
-        automaticHls: Boolean,
+        liveHls: Boolean,
         userChosePlayer: Boolean,
         sdk: Int,
         previousAttempt: IptvPlaybackMode? = null,
     ): IptvPlaybackMode? {
         if (userChosePlayer) return null
         val learned = learnedMode(health)
-        if (!automaticHls || sdk < 26) return learned
+        if (!liveHls || sdk < 26) return learned
         return when {
             previousAttempt == null -> learned ?: IptvPlaybackMode.MEDIA3
             // If a learned mode already failed this pass, give the other engine a turn.

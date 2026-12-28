@@ -3,6 +3,8 @@ package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
+import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 
 class IptvStreamUrlPolicyTest {
     @Test
@@ -28,5 +30,15 @@ class IptvStreamUrlPolicyTest {
         assertFalse(isLikelyHlsStreamUrl("https://example.com/stream/tvb/channel/"))
         assertFalse(isLikelyHlsStreamUrl("https://example.com/video/live"))
         assertFalse(isLikelyHlsStreamUrl("rtsp://example.com/stream/tvb/channel/"))
+    }
+
+    @Test
+    fun `live HLS buffer follows the feed including a manually selected backup`() {
+        val hd = ChannelRoute("https://example.org/live.m3u8", ChannelQuality.FULL_HD)
+        assertTrue(hd.supportsLiveHlsBuffer(isLive = true))
+        assertTrue(hd.copy(sourceOrder = 4, label = "備用").supportsLiveHlsBuffer(isLive = true))
+        assertFalse(hd.supportsLiveHlsBuffer(isLive = false))
+        assertFalse(hd.copy(quality = ChannelQuality.UHD_4K).supportsLiveHlsBuffer(isLive = true))
+        assertFalse(hd.copy(url = "https://example.org/live.ts").supportsLiveHlsBuffer(isLive = true))
     }
 }
