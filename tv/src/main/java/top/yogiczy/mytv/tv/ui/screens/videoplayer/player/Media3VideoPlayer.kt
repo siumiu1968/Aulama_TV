@@ -159,7 +159,7 @@ internal fun liveTargetForPlayback(
     // Now's proxy preserves the original 10 s segments. A missed refresh can
     // leave a 20 s gap. Start three published segments back, without waiting.
     nowNewsProxy -> 30_000L
-    else -> 14_000L
+    else -> STANDARD_RELAY_OFFSET_MS
 }
 
 internal fun liveOffsetSeekPositionMs(
@@ -210,6 +210,7 @@ internal class LiveVideoStart {
         private set
     private var expiredSamples = 0
     private var recoveredWindow = false
+    var pendingReserveSequence: Long? = null
 
     // A sliding live playlist can evict the stalled position before ExoPlayer
     // reports BEHIND_LIVE_WINDOW. Ignore a single playlist timestamp correction
@@ -568,7 +569,7 @@ class Media3VideoPlayer(
         val targetUs = if (route?.relayHls == true && route.nowNewsRelayId == null &&
             adaptiveLive() && window?.isDynamic == true && window.isSeekable &&
             list != null && !list.hasEndTag && list.startOffsetUs == C.TIME_UNSET &&
-            list.trailingParts.isEmpty() && list.segments.size in 17..120 &&
+            list.trailingParts.isEmpty() && list.segments.size in 16..120 &&
             list.segments.none { it.hasGapTag || it.relativeDiscontinuitySequence != 0 || it.parts.isNotEmpty() }
         ) {
             expiredWindowStartUs(
@@ -578,6 +579,9 @@ class Media3VideoPlayer(
                 list.startTimeUs.takeIf { list.hasProgramDateTime },
             )
         } else null
+        liveStart.pendingReserveSequence = list?.mediaSequence?.takeIf {
+            targetUs != null && list.segments.size == 16
+        }
         if (targetUs != null) videoPlayer.seekTo(targetUs / 1_000L) else videoPlayer.seekToDefaultPosition()
     }
 
@@ -665,6 +669,23 @@ class Media3VideoPlayer(
             }
 
             val activeLive = startedLive && canStartPlayback && videoPlayer.playWhenReady
+            // Consume before preparing so an unavailable default cannot loop.
+            val pending = liveStart.pendingReserveSequence
+            liveStart.pendingReserveSequence = null
+            if (pending != null && activeLive && adaptiveLive() && videoPlayer.currentTimeline.windowCount == 1) {
+                val window = videoPlayer.currentTimeline.getWindow(0, Timeline.Window())
+                val list = (window.manifest as? HlsManifest)?.mediaPlaylist
+                if (window.isDynamic && window.isSeekable && list != null && !list.hasEndTag &&
+                    canAdvancePastMissingReserve(
+                        pending, status, list.mediaSequence, videoPlayer.currentPosition,
+                        window.defaultPositionMs, window.durationMs,
+                    )
+                ) {
+                    videoPlayer.seekToDefaultPosition()
+                    videoPlayer.prepare()
+                    return
+                }
+            }
             if (liveStart.switchStuckPlaylist(
                     live = activeLive,
                     stuck = causes.any { it is HlsPlaylistTracker.PlaylistStuckException },
@@ -750,6 +771,7 @@ class Media3VideoPlayer(
                 if (adaptiveLive()) liveBuffer.rebuffer()
                 triggerBuffering(true)
             } else if (playbackState == Player.STATE_READY) {
+                liveStart.pendingReserveSequence = null
                 triggerReady()
                 if (liveOffsetTargetMs != null) {
                     applyLiveOffsetTarget()

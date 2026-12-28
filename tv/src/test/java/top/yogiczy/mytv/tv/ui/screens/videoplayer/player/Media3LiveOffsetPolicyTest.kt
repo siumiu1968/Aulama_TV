@@ -65,12 +65,60 @@ class Media3LiveOffsetPolicyTest {
         assertNull(select(position = 42_000))
         assertNull(select(position = -30))
         assertNull(select(position = Long.MIN_VALUE + 1))
-        assertNull(select(count = 16, normal = 26_000_000L))
+        assertNull(select(count = 15, normal = 26_000_000L))
         assertEquals(36_000_000L, select(resume = LiveEdge(40, null)))
         assertNull(select(resume = LiveEdge(41, null)))
         assertEquals(36_000_000L, select(resume = LiveEdge(0, 136_000_000L), programme = 100_000_000L))
         assertNull(select(resume = LiveEdge(0, 137_000_000L), programme = 100_000_000L))
         assertNull(select(resume = LiveEdge(0, 136_000_000L)))
+    }
+
+    @Test
+    fun expiredShortRelayRestoresNormalReserveAfterASingleSegmentColdStart() {
+        fun recover(
+            position: Long = -8_426, queued: Long = 0, duration: Long = 32_000_000L,
+            normal: Long = 30_000_000L, resume: LiveEdge? = null,
+            starts: List<Long> = List(16) { it * 2_000_000L }, lowRam: Boolean = false,
+        ) = expiredWindowStartUs(position, queued, duration, normal, starts, lowRam, resume, 67, null)
+
+        // The initial playlist had only one segment. A later refresh has sixteen,
+        // but the inherited default still points at the final segment.
+        assertEquals(18_000_000L, recover())
+        assertEquals(18_000_000L, recover(lowRam = true, normal = 28_000_000L))
+        val uneven = List(16) { (it / 2) * 4_000_000L + (it % 2) * 2_160_000L }
+        assertEquals(16_000_000L, recover(duration = 32_040_000L, normal = 29_880_000L, starts = uneven))
+        assertNull(recover(normal = 18_000_000L))
+        assertNull(recover(normal = 16_000_000L))
+        assertNull(recover(position = 0))
+        assertNull(recover(queued = 501))
+        assertNull(recover(duration = 16_000_000L, normal = 15_000_000L, starts = List(16) { it * 1_000_000L }))
+        assertNull(recover(normal = Long.MIN_VALUE))
+        assertNull(recover(normal = 33_000_000L))
+        assertEquals(18_000_000L, recover(resume = LiveEdge(76, null)))
+        assertNull(recover(resume = LiveEdge(77, null)))
+        assertNull(recover(resume = LiveEdge(0, null)))
+    }
+
+    @Test
+    fun missingReserveCanOnlyAdvanceWithinTheSameOrANewerPlaylist() {
+        fun retry(
+            status: Int? = 404, sequence: Long? = 37, position: Long = 18_000,
+            normal: Long = 30_000, duration: Long = 32_000,
+        ) = canAdvancePastMissingReserve(37, status, sequence, position, normal, duration)
+
+        assertTrue(retry())
+        assertTrue(retry(410, sequence = 38))
+        assertFalse(retry(403))
+        assertFalse(retry(502))
+        assertFalse(retry(null))
+        assertFalse(retry(sequence = null))
+        assertFalse(retry(sequence = 36))
+        assertFalse(retry(position = -1))
+        assertFalse(retry(position = 30_000))
+        assertFalse(retry(position = 31_000))
+        assertFalse(retry(normal = 32_000))
+        assertFalse(retry(normal = Long.MIN_VALUE))
+        assertFalse(retry(duration = Long.MIN_VALUE))
     }
 
     @Test

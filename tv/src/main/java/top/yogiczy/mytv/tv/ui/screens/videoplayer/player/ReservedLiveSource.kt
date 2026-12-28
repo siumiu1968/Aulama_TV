@@ -9,6 +9,8 @@ import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.WrappingMediaSource
 
+internal const val STANDARD_RELAY_OFFSET_MS = 14_000L
+
 // Leave the oldest two segments alone. Opening at the very start of a sliding
 // playlist risks an expired URL between loading the list and loading the media.
 internal fun reserveStartUs(
@@ -36,10 +38,21 @@ internal fun expiredWindowStartUs(
     positionMs: Long, bufferedMs: Long, durationUs: Long, defaultUs: Long, starts: List<Long>,
     lowRam: Boolean, resumeAfter: LiveEdge?, sequence: Long, programmeStartUs: Long?,
 ): Long? {
-    if (positionMs !in -86_400_000L..-500L || bufferedMs !in 0L..500L || starts.size !in 17..120) {
+    if (positionMs !in -86_400_000L..-500L || bufferedMs !in 0L..500L || starts.size !in 16..120) {
         return null
     }
-    val start = reserveStartUs(durationUs, defaultUs, starts, lowRam, batchOnly = true) ?: return null
+    val start = if (starts.size == 16) {
+        // A cold relay may initially publish just one segment. After the window
+        // slides, its inherited default can still point at the very last segment.
+        // Restore the normal live offset only once the old position has expired.
+        if (durationUs !in 1L..86_400_000_000L || defaultUs !in 1L..durationUs) return null
+        val normal = durationUs - STANDARD_RELAY_OFFSET_MS * 1_000L
+        if (defaultUs <= normal) return null
+        starts.drop(2).lastOrNull { it in 8_000_000L..normal }
+            ?.takeIf { it <= defaultUs - 2_000_000L }
+    } else {
+        reserveStartUs(durationUs, defaultUs, starts, lowRam, batchOnly = true)
+    } ?: return null
     if (resumeAfter == null) return start
     val safe = when {
         resumeAfter.endTimeUs != null && programmeStartUs != null ->
@@ -50,6 +63,15 @@ internal fun expiredWindowStartUs(
     }
     return start.takeIf { safe }
 }
+
+// A CDN can retire a segment while it is still advertised. Only skip forward
+// if the current live default is inside the same or a newer window.
+internal fun canAdvancePastMissingReserve(
+    attemptedSequence: Long, status: Int?, sequence: Long?,
+    positionMs: Long, defaultMs: Long, durationMs: Long,
+): Boolean = (status == 404 || status == 410) && attemptedSequence >= 0 &&
+    sequence != null && sequence >= attemptedSequence &&
+    positionMs >= 0 && defaultMs > positionMs && defaultMs < durationMs
 
 internal fun retryAtNormalOffset(extended: Boolean, started: Boolean, status: Int?): Boolean =
     extended && !started && (status == 404 || status == 410)
