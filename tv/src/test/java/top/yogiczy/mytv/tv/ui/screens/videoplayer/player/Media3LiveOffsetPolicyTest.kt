@@ -9,6 +9,36 @@ import org.junit.Test
 
 class Media3LiveOffsetPolicyTest {
     @Test
+    fun expiredDefaultWatchesForFreshMediaWithoutASecondSeek() {
+        for (status in listOf(404, 410)) {
+            val recovery = ExpiredLiveRecovery()
+            assertEquals(ExpiredLiveRecovery.Action.NORMAL, recovery.onError(true, status, true))
+            recovery.reset(37L)
+            assertEquals(ExpiredLiveRecovery.Action.ADVANCE, recovery.onError(true, status, true))
+            assertNull(recovery.sequence)
+            assertEquals(ExpiredLiveRecovery.Action.WATCH, recovery.onError(true, status, true))
+            assertEquals(ExpiredLiveRecovery.Action.NORMAL, recovery.onError(true, status, false))
+            recovery.reset(37L)
+            assertEquals(ExpiredLiveRecovery.Action.WATCH, recovery.onError(true, status, false))
+        }
+    }
+
+    @Test
+    fun readyPausedOrUnrelatedFailuresNeverArmTheLiveWatcher() {
+        val recovery = ExpiredLiveRecovery()
+        for ((active, code) in listOf(false to 404, true to 403, true to 502, true to null)) {
+            recovery.reset(37L)
+            assertEquals(ExpiredLiveRecovery.Action.ADVANCE, recovery.onError(true, 410, true))
+            assertEquals(ExpiredLiveRecovery.Action.NORMAL, recovery.onError(active, code, false))
+            assertEquals(ExpiredLiveRecovery.Action.NORMAL, recovery.onError(true, 404, false))
+        }
+        recovery.reset(37L)
+        recovery.onError(true, 404, true)
+        recovery.reset()
+        assertEquals(ExpiredLiveRecovery.Action.NORMAL, recovery.onError(true, 404, false))
+    }
+
+    @Test
     fun onlyExpiredMediaBeforePlaybackCanDropTheReserve() {
         assertTrue(retryAtNormalOffset(true, false, 404))
         assertTrue(retryAtNormalOffset(true, false, 410))

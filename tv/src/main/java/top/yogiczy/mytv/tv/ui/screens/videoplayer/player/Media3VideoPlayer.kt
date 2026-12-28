@@ -99,14 +99,42 @@ internal fun expiredReserveRetryMs(sequence: Long?, type: Int, status: Int?, cou
     }
 }
 
+// The reserve and the normal live position may both have expired. Once
+// the single forward seek is exhausted, watch for a new edge instead of
+// leaving a live session on a terminal HTTP error.
+internal class ExpiredLiveRecovery {
+    @Volatile var sequence: Long? = null
+        private set
+    private var tryingDefault = false
+
+    fun reset(reserve: Long? = null) {
+        sequence = reserve
+        tryingDefault = false
+    }
+
+    enum class Action { NORMAL, ADVANCE, WATCH }
+
+    fun onError(active: Boolean, status: Int?, canAdvance: Boolean): Action {
+        val reserved = sequence != null
+        val recovering = reserved || tryingDefault
+        reset()
+        if (!active || !recovering || (status != 404 && status != 410)) return Action.NORMAL
+        if (reserved && canAdvance) {
+            tryingDefault = true
+            return Action.ADVANCE
+        }
+        return Action.WATCH
+    }
+}
+
 @OptIn(UnstableApi::class)
 private class StartupHandshakePolicy(private val relay: Boolean) : DefaultLoadErrorHandlingPolicy() {
     @Volatile var rendered = false
-    @Volatile var pendingReserveSequence: Long? = null
+    val recovery = ExpiredLiveRecovery()
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
         expiredReserveRetryMs(
-            pendingReserveSequence, loadErrorInfo.mediaLoadData.dataType,
+            recovery.sequence, loadErrorInfo.mediaLoadData.dataType,
             (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode,
             loadErrorInfo.errorCount,
         ) ?: startupHandshakeDelayMs(loadErrorInfo.exception, loadErrorInfo.errorCount, rendered, relay)
@@ -595,9 +623,9 @@ class Media3VideoPlayer(
                 list.startTimeUs.takeIf { list.hasProgramDateTime },
             )
         } else null
-        startupPolicy.pendingReserveSequence = list?.mediaSequence?.takeIf {
+        startupPolicy.recovery.reset(list?.mediaSequence?.takeIf {
             targetUs != null && list.segments.size == 16
-        }
+        })
         if (targetUs != null) videoPlayer.seekTo(targetUs / 1_000L) else videoPlayer.seekToDefaultPosition()
     }
 
@@ -685,22 +713,29 @@ class Media3VideoPlayer(
             }
 
             val activeLive = startedLive && canStartPlayback && videoPlayer.playWhenReady
-            // Consume before preparing so an unavailable default cannot loop.
-            val pending = startupPolicy.pendingReserveSequence
-            startupPolicy.pendingReserveSequence = null
-            if (pending != null && activeLive && adaptiveLive() && videoPlayer.currentTimeline.windowCount == 1) {
+            val recovery = startupPolicy.recovery
+            val pending = recovery.sequence
+            val eligible = activeLive && liveGuard != null && adaptiveLive()
+            val canAdvance = if (pending != null && eligible && videoPlayer.currentTimeline.windowCount == 1) {
                 val window = videoPlayer.currentTimeline.getWindow(0, Timeline.Window())
                 val list = (window.manifest as? HlsManifest)?.mediaPlaylist
-                if (window.isDynamic && window.isSeekable && list != null && !list.hasEndTag &&
+                window.isDynamic && window.isSeekable && list != null && !list.hasEndTag &&
                     canAdvancePastMissingReserve(
                         pending, status, list.mediaSequence, videoPlayer.currentPosition,
                         window.defaultPositionMs, window.durationMs,
                     )
-                ) {
+            } else false
+            when (recovery.onError(eligible, status, canAdvance)) {
+                ExpiredLiveRecovery.Action.ADVANCE -> {
                     videoPlayer.seekToDefaultPosition()
                     videoPlayer.prepare()
                     return
                 }
+                ExpiredLiveRecovery.Action.WATCH -> {
+                    triggerPlaybackDegraded("playlist-stuck")
+                    return
+                }
+                ExpiredLiveRecovery.Action.NORMAL -> Unit
             }
             if (liveStart.switchStuckPlaylist(
                     live = activeLive,
@@ -787,7 +822,7 @@ class Media3VideoPlayer(
                 if (adaptiveLive()) liveBuffer.rebuffer()
                 triggerBuffering(true)
             } else if (playbackState == Player.STATE_READY) {
-                startupPolicy.pendingReserveSequence = null
+                startupPolicy.recovery.reset()
                 triggerReady()
                 if (liveOffsetTargetMs != null) {
                     applyLiveOffsetTarget()
