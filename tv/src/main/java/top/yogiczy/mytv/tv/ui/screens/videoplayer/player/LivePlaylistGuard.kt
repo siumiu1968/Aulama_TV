@@ -29,38 +29,42 @@ internal class LiveFeedGuards {
     fun forTransport(id: String) = transports.getOrPut(id) { LivePlaylistGuard(this) }
 }
 
+internal data class LiveRestart(val firstNew: Long, val confirmedEnd: Long)
+
 // Some clockless encoders restart their sequence at zero after a long
 // outage. A single low number, a static cache or two alternating snapshots
 // must never be enough to replay the opening. Only collect evidence after
 // all alternatives have failed, for this tune and transport.
 internal class LiveRestartProbe {
+    private var firstNew = 0L
     private var last = 0L
     private var advances = 0
     private var firstMs = 0L
 
-    fun observe(failed: LiveEdge?, edge: LiveEdge?, nowMs: Long): Boolean {
+    fun observe(failed: LiveEdge?, edge: LiveEdge?, nowMs: Long): LiveRestart? {
         if (failed == null || edge == null || failed.endTimeUs != null || edge.endTimeUs != null ||
             edge.endExclusive !in 1L..64L || failed.endExclusive < edge.endExclusive + 32L
         ) {
             last = 0L
-            return false
+            return null
         }
         val next = edge.endExclusive
         if (last == 0L || next < last || next - last > 6L || nowMs - firstMs !in 0L..60_000L) {
             last = next.takeIf { it <= 24 } ?: 0L
+            firstNew = last
             advances = 0
             firstMs = nowMs
-            return false
+            return null
         }
-        if (next == last) return false
+        if (next == last) return null
         last = next
-        return ++advances >= 2 && nowMs - firstMs >= 2_000L
+        return if (++advances >= 2 && nowMs - firstMs >= 2_000L) LiveRestart(firstNew, last) else null
     }
 }
 
 internal class LivePlaylistGuard(private val feed: LiveFeedGuards = LiveFeedGuards()) {
     @Volatile private var failed: LiveEdge? = null
-    private var restart: LiveEdge? = null
+    private var restart: LiveRestart? = null
     val hasFailure get() = failed != null
     val resumeAfter get() = failed
     val recovering get() = feed.latest != null
@@ -70,8 +74,8 @@ internal class LivePlaylistGuard(private val feed: LiveFeedGuards = LiveFeedGuar
         feed.latest = this
     }
 
-    fun armRestart(edge: LiveEdge) {
-        if (feed.latest === this) restart = edge
+    fun armRestart(evidence: LiveRestart) {
+        if (feed.latest === this) restart = evidence
     }
 
     fun opening() = LiveOpening(failed, feed.latest?.takeUnless { it === this }?.failed, restart)
@@ -91,7 +95,7 @@ internal class AwaitLiveAdvance : IOException()
 // A static snapshot, even with a much larger number, cannot start playback.
 internal class LiveOpening(
     private val local: LiveEdge?, private val other: LiveEdge?,
-    private val restart: LiveEdge? = null,
+    private val restart: LiveRestart? = null,
 ) {
     @Volatile var resumeAfter = local
         private set
@@ -102,9 +106,12 @@ internal class LiveOpening(
             // Check the actual player GET too. The CDN can switch back to
             // either the old high-numbered feed or a stale reset snapshot.
             if (other != null || edge.endTimeUs != null ||
-                edge.endExclusive - restart.endExclusive !in 0L..4L
+                restart.firstNew !in 1L..(restart.confirmedEnd - 2L) ||
+                edge.endExclusive - restart.confirmedEnd !in 0L..4L
             ) throw StaleLiveWindow()
-            resumeAfter = LiveEdge(edge.endExclusive - 1L, null)
+            // Segments appended since the first reset snapshot are already
+            // fresh. Let the normal live target use them for its startup buffer.
+            resumeAfter = LiveEdge(restart.firstNew, null)
             return
         }
         if (local != null && !edge.advances(local)) throw StaleLiveWindow()

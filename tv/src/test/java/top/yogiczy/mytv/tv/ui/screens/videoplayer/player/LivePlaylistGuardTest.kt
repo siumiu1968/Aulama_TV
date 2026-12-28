@@ -7,40 +7,62 @@ class LivePlaylistGuardTest {
     @Test fun clocklessRestartRequiresTwoForwardStepsOnTheNewSequence() {
         val probe = LiveRestartProbe()
         val old = LiveEdge(165L, null)
-        assertFalse(probe.observe(old, LiveEdge(6L, null), 0))
-        assertFalse(probe.observe(old, LiveEdge(6L, null), 1_000))
-        assertFalse(probe.observe(old, LiveEdge(9L, null), 2_000))
-        assertTrue(probe.observe(old, LiveEdge(11L, null), 4_000))
+        assertNull(probe.observe(old, LiveEdge(6L, null), 0))
+        assertNull(probe.observe(old, LiveEdge(6L, null), 1_000))
+        assertNull(probe.observe(old, LiveEdge(9L, null), 2_000))
+        assertEquals(LiveRestart(6L, 11L), probe.observe(old, LiveEdge(11L, null), 4_000))
+    }
+
+    @Test fun gapsAndRegressionsDiscardThePriorRestartBoundary() {
+        val probe = LiveRestartProbe()
+        val old = LiveEdge(165L, null)
+        for ((i, end) in listOf(3L, 4L, 12L, 13L, 8L, 10L).withIndex()) {
+            assertNull(probe.observe(old, LiveEdge(end, null), i * 1_000L))
+        }
+        assertEquals(LiveRestart(8L, 11L), probe.observe(old, LiveEdge(11L, null), 6_000L))
+    }
+
+    @Test fun oldClockUnexpectedJumpAndIncompleteEvidenceCannotOpenRestart() {
+        val guard = LivePlaylistGuard().apply { block(LiveEdge(165, null)) }
+        for (edge in listOf(LiveEdge(15, null), LiveEdge(10, 1_000))) {
+            guard.armRestart(LiveRestart(6L, 10L))
+            assertThrows(StaleLiveWindow::class.java) { guard.opening().verify(edge) }
+        }
+        guard.armRestart(LiveRestart(9L, 10L))
+        assertThrows(StaleLiveWindow::class.java) { guard.opening().verify(LiveEdge(10, null)) }
     }
 
     @Test fun snapshotsTimeCorrectionsAndOrdinaryRegressionsCannotProveRestart() {
         val probe = LiveRestartProbe()
         val old = LiveEdge(165L, null)
         for (i in 0..15) {
-            assertFalse(probe.observe(old, LiveEdge(6L + i % 2, null), i * 1_000L))
+            assertNull(probe.observe(old, LiveEdge(6L + i % 2, null), i * 1_000L))
         }
         for (i in 0..10) {
-            assertFalse(probe.observe(old, LiveEdge(140L + i, null), i * 1_000L))
-            assertFalse(probe.observe(old.copy(endTimeUs = 9_000L), LiveEdge(6L + i, null), i * 1_000L))
-            assertFalse(probe.observe(old, LiveEdge(6L + i, 1_000L), i * 1_000L))
+            assertNull(probe.observe(old, LiveEdge(140L + i, null), i * 1_000L))
+            assertNull(probe.observe(old.copy(endTimeUs = 9_000L), LiveEdge(6L + i, null), i * 1_000L))
+            assertNull(probe.observe(old, LiveEdge(6L + i, 1_000L), i * 1_000L))
         }
-        assertFalse(probe.observe(old, LiveEdge(6L, null), 0))
-        assertFalse(probe.observe(old, LiveEdge(7L, null), 1_000))
-        assertFalse(probe.observe(old, null, 2_000))
-        assertFalse(probe.observe(old, LiveEdge(8L, null), 3_000))
-        assertFalse(probe.observe(old, LiveEdge(9L, null), 65_000))
+        assertNull(probe.observe(old, LiveEdge(6L, null), 0))
+        assertNull(probe.observe(old, LiveEdge(7L, null), 1_000))
+        assertNull(probe.observe(old, null, 2_000))
+        assertNull(probe.observe(old, LiveEdge(8L, null), 3_000))
+        assertNull(probe.observe(old, LiveEdge(9L, null), 65_000))
     }
 
-    @Test fun restartIsOneOpeningOnlyAndStartsAtTheLastConfirmedSegment() {
+    @Test fun restartOnlyOpensOnceAndExcludesEverythingInTheInitialSnapshot() {
         val guard = LivePlaylistGuard().apply { block(LiveEdge(165, null)) }
         for (seq in listOf(6L, 9L, 165L, 166L)) {
-            guard.armRestart(LiveEdge(10L, null))
+            guard.armRestart(LiveRestart(6L, 10L))
             assertThrows(StaleLiveWindow::class.java) { guard.opening().verify(LiveEdge(seq, null)) }
         }
-        guard.armRestart(LiveEdge(10L, null))
+        guard.armRestart(LiveRestart(6L, 10L))
         val opening = guard.opening()
         opening.verify(LiveEdge(11L, null))
-        assertEquals(LiveEdge(10L, null), opening.resumeAfter)
+        assertEquals(LiveEdge(6L, null), opening.resumeAfter)
+        assertEquals(4_000_000L, resumeStartUs(
+            checkNotNull(opening.resumeAfter), 4L, null, listOf(0L, 2_000_000L, 4_000_000L, 6_000_000L),
+        ))
         assertFalse(guard.accepts(LiveEdge(11L, null)))
         assertThrows(StaleLiveWindow::class.java) { guard.opening().verify(LiveEdge(11L, null)) }
     }
