@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 
+import androidx.media3.common.C
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -97,6 +98,23 @@ class Media3LiveOffsetPolicyTest {
         assertEquals(18_000_000L, recover(resume = LiveEdge(76, null)))
         assertNull(recover(resume = LiveEdge(77, null)))
         assertNull(recover(resume = LiveEdge(0, null)))
+    }
+
+    @Test
+    fun shortenOnlyTheMissingMediaRetryDuringExpiredWindowRecovery() {
+        fun delay(
+            sequence: Long? = 37, type: Int = C.DATA_TYPE_MEDIA, status: Int? = 404, count: Int = 1,
+        ) = expiredReserveRetryMs(sequence, type, status, count)
+
+        assertEquals(250L, delay())
+        assertEquals(C.TIME_UNSET, delay(count = 2))
+        assertEquals(C.TIME_UNSET, delay(status = 410))
+        assertNull(delay(sequence = null))
+        assertNull(delay(sequence = -1))
+        assertNull(delay(type = C.DATA_TYPE_MANIFEST))
+        assertNull(delay(status = 403))
+        assertNull(delay(status = 502))
+        assertNull(delay(status = null))
     }
 
     @Test

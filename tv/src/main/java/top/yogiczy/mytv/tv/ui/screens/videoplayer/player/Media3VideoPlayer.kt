@@ -87,12 +87,29 @@ internal fun startupHandshakeDelayMs(
     return if (count == 1) 200L else C.TIME_UNSET
 }
 
+// A missing fragment at the recovery point should not consume three seconds
+// of backoff while a newer one is available. Leave manifest and server retries alone.
+@OptIn(UnstableApi::class)
+internal fun expiredReserveRetryMs(sequence: Long?, type: Int, status: Int?, count: Int): Long? {
+    if (sequence == null || sequence < 0 || type != C.DATA_TYPE_MEDIA) return null
+    return when (status) {
+        404 -> if (count == 1) 250L else C.TIME_UNSET
+        410 -> C.TIME_UNSET
+        else -> null
+    }
+}
+
 @OptIn(UnstableApi::class)
 private class StartupHandshakePolicy(private val relay: Boolean) : DefaultLoadErrorHandlingPolicy() {
     @Volatile var rendered = false
+    @Volatile var pendingReserveSequence: Long? = null
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        startupHandshakeDelayMs(loadErrorInfo.exception, loadErrorInfo.errorCount, rendered, relay)
+        expiredReserveRetryMs(
+            pendingReserveSequence, loadErrorInfo.mediaLoadData.dataType,
+            (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode,
+            loadErrorInfo.errorCount,
+        ) ?: startupHandshakeDelayMs(loadErrorInfo.exception, loadErrorInfo.errorCount, rendered, relay)
             ?: super.getRetryDelayMsFor(loadErrorInfo)
 }
 
@@ -210,7 +227,6 @@ internal class LiveVideoStart {
         private set
     private var expiredSamples = 0
     private var recoveredWindow = false
-    var pendingReserveSequence: Long? = null
 
     // A sliding live playlist can evict the stalled position before ExoPlayer
     // reports BEHIND_LIVE_WINDOW. Ignore a single playlist timestamp correction
@@ -579,7 +595,7 @@ class Media3VideoPlayer(
                 list.startTimeUs.takeIf { list.hasProgramDateTime },
             )
         } else null
-        liveStart.pendingReserveSequence = list?.mediaSequence?.takeIf {
+        startupPolicy.pendingReserveSequence = list?.mediaSequence?.takeIf {
             targetUs != null && list.segments.size == 16
         }
         if (targetUs != null) videoPlayer.seekTo(targetUs / 1_000L) else videoPlayer.seekToDefaultPosition()
@@ -670,8 +686,8 @@ class Media3VideoPlayer(
 
             val activeLive = startedLive && canStartPlayback && videoPlayer.playWhenReady
             // Consume before preparing so an unavailable default cannot loop.
-            val pending = liveStart.pendingReserveSequence
-            liveStart.pendingReserveSequence = null
+            val pending = startupPolicy.pendingReserveSequence
+            startupPolicy.pendingReserveSequence = null
             if (pending != null && activeLive && adaptiveLive() && videoPlayer.currentTimeline.windowCount == 1) {
                 val window = videoPlayer.currentTimeline.getWindow(0, Timeline.Window())
                 val list = (window.manifest as? HlsManifest)?.mediaPlaylist
@@ -771,7 +787,7 @@ class Media3VideoPlayer(
                 if (adaptiveLive()) liveBuffer.rebuffer()
                 triggerBuffering(true)
             } else if (playbackState == Player.STATE_READY) {
-                liveStart.pendingReserveSequence = null
+                startupPolicy.pendingReserveSequence = null
                 triggerReady()
                 if (liveOffsetTargetMs != null) {
                     applyLiveOffsetTarget()
