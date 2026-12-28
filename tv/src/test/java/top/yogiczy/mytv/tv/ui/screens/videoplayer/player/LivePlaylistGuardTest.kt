@@ -4,6 +4,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LivePlaylistGuardTest {
+    @Test fun clocklessRestartRequiresTwoForwardStepsOnTheNewSequence() {
+        val probe = LiveRestartProbe()
+        val old = LiveEdge(165L, null)
+        assertFalse(probe.observe(old, LiveEdge(6L, null), 0))
+        assertFalse(probe.observe(old, LiveEdge(6L, null), 1_000))
+        assertFalse(probe.observe(old, LiveEdge(9L, null), 2_000))
+        assertTrue(probe.observe(old, LiveEdge(11L, null), 4_000))
+    }
+
+    @Test fun snapshotsTimeCorrectionsAndOrdinaryRegressionsCannotProveRestart() {
+        val probe = LiveRestartProbe()
+        val old = LiveEdge(165L, null)
+        for (i in 0..15) {
+            assertFalse(probe.observe(old, LiveEdge(6L + i % 2, null), i * 1_000L))
+        }
+        for (i in 0..10) {
+            assertFalse(probe.observe(old, LiveEdge(140L + i, null), i * 1_000L))
+            assertFalse(probe.observe(old.copy(endTimeUs = 9_000L), LiveEdge(6L + i, null), i * 1_000L))
+            assertFalse(probe.observe(old, LiveEdge(6L + i, 1_000L), i * 1_000L))
+        }
+        assertFalse(probe.observe(old, LiveEdge(6L, null), 0))
+        assertFalse(probe.observe(old, LiveEdge(7L, null), 1_000))
+        assertFalse(probe.observe(old, null, 2_000))
+        assertFalse(probe.observe(old, LiveEdge(8L, null), 3_000))
+        assertFalse(probe.observe(old, LiveEdge(9L, null), 65_000))
+    }
+
+    @Test fun restartIsOneOpeningOnlyAndStartsAtTheLastConfirmedSegment() {
+        val guard = LivePlaylistGuard().apply { block(LiveEdge(165, null)) }
+        for (seq in listOf(6L, 9L, 165L, 166L)) {
+            guard.armRestart(LiveEdge(10L, null))
+            assertThrows(StaleLiveWindow::class.java) { guard.opening().verify(LiveEdge(seq, null)) }
+        }
+        guard.armRestart(LiveEdge(10L, null))
+        val opening = guard.opening()
+        opening.verify(LiveEdge(11L, null))
+        assertEquals(LiveEdge(10L, null), opening.resumeAfter)
+        assertFalse(guard.accepts(LiveEdge(11L, null)))
+        assertThrows(StaleLiveWindow::class.java) { guard.opening().verify(LiveEdge(11L, null)) }
+    }
+
     @Test fun onlyAnUnseenEdgeCanWakeThePlayer() {
         val guard = LivePlaylistGuard()
         assertFalse(guard.ready(LiveEdge(147, null), null))

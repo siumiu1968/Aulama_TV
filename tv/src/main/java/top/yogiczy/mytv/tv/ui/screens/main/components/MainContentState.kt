@@ -22,6 +22,7 @@ import android.content.Context
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveEdge
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveFeedGuards
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LivePlaylistGuard
+import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.LiveRestartProbe
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.RelayDrainMonitor
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.supportsLiveHlsBuffer
 import top.yogiczy.mytv.tv.ui.utils.Configs
@@ -229,12 +230,14 @@ private data class InterruptedLive(
     val guard: LivePlaylistGuard,
     val reason: String,
     var notified: LiveEdge? = null,
+    val restartProbe: LiveRestartProbe = LiveRestartProbe(),
 )
 
 private data class LiveReturn(
     val target: InterruptedLive,
     val end: LiveEdge,
     val handoff: AulamaAccountManager.PreparedPlan?,
+    val restarted: Boolean,
 )
 
 internal fun prepareCompetingRelay(
@@ -1315,7 +1318,10 @@ class MainContentState(
                 } else {
                     IptvRouteProbe.liveEdgeFor(route)
                 }
-                if (edge != null && target.guard.ready(edge, target.notified) && valid() && allowed(target)) {
+                if (!valid() || !allowed(target)) continue
+                val restarted = videoPlayerState.hasTerminalRetry && target.notified == null &&
+                    target.restartProbe.observe(target.guard.resumeAfter, edge, android.os.SystemClock.elapsedRealtime())
+                if (edge != null && (target.guard.ready(edge, target.notified) || restarted)) {
                     // Keep the backup decoding while renewing the recovered relay.
                     // Its first frame cancels this watcher, including the plan GET.
                     val competing = prepareCompetingRelay(
@@ -1339,7 +1345,7 @@ class MainContentState(
                         }
                         plan
                     } else null
-                    return LiveReturn(target, edge, handoff)
+                    return LiveReturn(target, edge, handoff, restarted)
                 }
             }
         }
@@ -1347,10 +1353,14 @@ class MainContentState(
             // Give a ready backup the first opportunity. If a replacement
             // hangs, don't wait for the whole route/decoder pass to finish.
             val lanes = feeds.filter(::allowed).withIndex().groupBy({ it.index % 2 }, { it.value })
-            val (target, end, handoff) = RelayStandby.firstVerified(lanes.map { (index, lane) ->
+            val (target, end, handoff, restarted) = RelayStandby.firstVerified(lanes.map { (index, lane) ->
                 suspend { awaitFresh(lane, index * 150L) }
             }) ?: return@launch
             if (!valid() || !allowed(target)) return@launch
+            if (restarted) {
+                if (!videoPlayerState.hasTerminalRetry) return@launch
+                target.guard.armRestart(end)
+            }
             target.notified = end
             recoveryGeneration++
             routeRevisitJob?.cancel()
