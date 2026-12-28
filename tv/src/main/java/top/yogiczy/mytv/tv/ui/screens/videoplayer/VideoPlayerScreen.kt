@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.doOnAttach
 import androidx.lifecycle.viewmodel.compose.viewModel
 import top.yogiczy.mytv.tv.ui.material.Visible
 import top.yogiczy.mytv.tv.ui.rememberChildPadding
@@ -85,7 +86,13 @@ fun VideoPlayerScreen(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .then(displayModeModifier),
-                        factory = { SurfaceView(context) },
+                        factory = {
+                            SurfaceView(context).apply {
+                                // A same-size relay switch can leave a static Compose tree
+                                // without a pre-draw to create the replacement Surface.
+                                doOnAttach { it.rootView.postInvalidateOnAnimation() }
+                            }
+                        },
                         update = { state.setVideoSurfaceView(it, outputGeneration) },
                     )
                 }
