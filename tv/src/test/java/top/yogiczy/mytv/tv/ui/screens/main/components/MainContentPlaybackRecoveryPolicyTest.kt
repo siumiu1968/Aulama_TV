@@ -99,6 +99,39 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertFalse(canWarmNeighbours(12_000, false, true, true))
     }
 
+    @Test fun regionalStandbyRequiresAPlayingAutomaticSourceOnTheSelectedRelay() {
+        fun eligible(
+            pref: String = "hk_relay", id: String = pref, auto: Boolean = true, live: Boolean = true,
+            started: Boolean = true, pass: Int = 0,
+        ) = mayCheckRegionalBackup(pref, id, auto, live, started, pass)
+
+        assertTrue(eligible())
+        assertTrue(eligible("sg_relay"))
+        assertFalse(eligible("direct"))
+        assertFalse(eligible("auto"))
+        assertFalse(eligible(id = "jp_relay"))
+        assertFalse(eligible(auto = false))
+        assertFalse(eligible(live = false))
+        assertFalse(eligible(started = false))
+        assertFalse(eligible(pass = 1))
+    }
+
+    @Test fun onlyAFreshIndependentSourceStillInTheQueueCanTakeOverOnASelectedRelay() {
+        val primary = ChannelRoute("https://example.test/main", ChannelQuality.UHD_4K, "4K 主線")
+        val alias = ChannelRoute("https://example.test/mirror", ChannelQuality.UHD_4K, "同上游直連")
+        val backup = ChannelRoute("https://example.test/other", ChannelQuality.FULL_HD)
+        val routes = listOf(primary, alias, backup)
+        fun choose(url: String?, options: List<Int> = listOf(1, 2)) =
+            regionalBackupIndex(primary, routes, options, url)
+
+        assertEquals(2, choose(backup.url))
+        assertEquals(null, choose(null))
+        assertEquals(null, choose(alias.url))
+        assertEquals(null, choose(primary.url, listOf(0, 1)))
+        assertEquals(null, choose(backup.url, listOf(1)))
+        assertEquals(null, choose(backup.url, listOf(9)))
+    }
+
     @Test fun automaticRelayCanRecoverToAnotherSourceAfterFinalTransport() {
         assertTrue(hasAutomaticStallAlternative("auto", false, 60_000L, null, true))
         assertFalse(hasAutomaticStallAlternative("hk_relay", false, 0L, null, true))

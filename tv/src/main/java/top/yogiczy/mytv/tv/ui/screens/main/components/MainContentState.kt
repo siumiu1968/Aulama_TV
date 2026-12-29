@@ -199,6 +199,21 @@ internal fun sharesLiveFeed(active: ChannelRoute, candidate: ChannelRoute): Bool
         (("主線" in active.label && "同上游" in candidate.label) ||
             ("同上游" in active.label && "主線" in candidate.label)))
 
+// A selected region may change feed, never region, on an early stall signal.
+// Leave the normal recovery deadline and manual source selection alone.
+internal fun mayCheckRegionalBackup(
+    preference: String, currentId: String?, automaticSource: Boolean, live: Boolean,
+    started: Boolean, pass: Int,
+): Boolean = automaticSource && live && started && pass == 0 && currentId == preference &&
+    (preference == "hk_relay" || preference == "jp_relay" || preference == "sg_relay")
+
+internal fun regionalBackupIndex(
+    current: ChannelRoute, routes: List<ChannelRoute>, remaining: List<Int>, verifiedUrl: String?,
+): Int? = remaining.firstOrNull { index ->
+    val route = routes.getOrNull(index) ?: return@firstOrNull false
+    route.url == verifiedUrl && !sharesLiveFeed(current, route)
+}
+
 internal fun recoveryOrder(
     routes: List<ChannelRoute>, current: Int, remaining: List<Int>, automaticLive: Boolean,
 ): List<Int> {
@@ -505,13 +520,13 @@ class MainContentState(
             ).firstOrNull()
             !isManualRoute && _currentPlaybackEpgProgramme == null &&
                 currentIptvNetworkScope(context) == activeNetworkScope &&
-                hasAutomaticStallAlternative(
+                (verifiedRegionalTarget() != null || hasAutomaticStallAlternative(
                     preference = playbackTransportPreferenceId,
                     nextTransportAllowed = nextAllowedTransport() != null,
                     nextSourceAllowed = next != null && relayPlanAllowed(),
                     probeAgeMs = System.currentTimeMillis() - lastStartupProbeAt,
                     nextProbe = routeProbeResults.firstOrNull { it.routeIndex == next }?.status,
-                )
+                ))
         }
 
         // Once live delivery has actually failed, a regional preference still
@@ -529,17 +544,21 @@ class MainContentState(
             val cursor = transportAttemptCursor
             val attempts = transportAttempts
             val network = activeNetworkScope
+            val preference = playbackTransportPreferenceId
+            val regional = !startup && canCheckRegionalBackup()
+            if (!regional && preference != "auto") return@standby false
             fun valid() = generation == transportResolutionGeneration && cursor == transportAttemptCursor &&
                 attempts === transportAttempts && !isManualRoute && _currentPlaybackEpgProgramme == null &&
-                playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
+                playbackTransportPreferenceId == preference && relayPlanAllowed() &&
                 currentIptvNetworkScope(context) == network && videoPlayerState.isPlaybackForeground
             if (!valid()) return@standby false
-            val alternatives = attempts.drop(cursor + 1)
+            val alternatives = if (regional) emptyList() else attempts.drop(cursor + 1)
             val nowNews = currentRouteOrNull()?.url == NOW_NEWS_ENTRY
-            val sources = if (automaticLiveRecovery() &&
+            val sources = if ((regional || automaticLiveRecovery()) &&
                 currentPlaybackTransport() == AulamaPlaybackTransport.RELAY &&
                 network in listOf(IptvNetworkScope.WIFI, IptvNetworkScope.ETHERNET, IptvNetworkScope.VPN)
             ) recoverySources() else emptyList()
+            if (regional && sources.isEmpty()) return@standby false
             val ready = if (sources.isEmpty()) {
                 RelayStandby.firstReady(alternatives) { RelayStandby.progressing(it, startup, ::valid, nowNews) }
             } else {
@@ -555,7 +574,8 @@ class MainContentState(
                         }?.let { VerifiedBackup(region = it) }
                     }
                 }
-                for (source in sources.take(2 - checks.size)) {
+                // One independent playlist on a selected relay. No speculative video download.
+                for (source in sources.take(if (regional) 1 else 2 - checks.size)) {
                     checks.add {
                         delay(1_100L)
                         if (!valid()) null else verifyRecoverySource(source, ::valid)?.let { VerifiedBackup(source = it) }
@@ -1496,6 +1516,21 @@ class MainContentState(
         playbackTransportPreferenceId == "auto" && relayPlanAllowed() &&
         activeNetworkScope == currentIptvNetworkScope(context)
 
+    private fun canCheckRegionalBackup() = mayCheckRegionalBackup(
+        playbackTransportPreferenceId, currentPlaybackCandidate()?.id, !isManualRoute,
+        _currentPlaybackEpgProgramme == null, !opening.awaitingPicture, routeAttemptPass,
+    ) && relayPlanAllowed() && activeNetworkScope == currentIptvNetworkScope(context)
+
+    private fun verifiedRegionalTarget(): Int? {
+        val plan = recoveryPlan ?: return null
+        if (!canCheckRegionalBackup() || plan.session !== AulamaAccount.manager.state.value ||
+            plan.opening?.isFresh() != true
+        ) return null
+        return regionalBackupIndex(
+            currentRouteOrNull() ?: return null, _currentChannel.routes, recoveryIndices(), plan.url,
+        )
+    }
+
     private fun previousRelayFailed() = transportAttempts.take(transportAttemptCursor).any {
         it.transport == AulamaPlaybackTransport.RELAY
     }
@@ -1517,6 +1552,7 @@ class MainContentState(
 
     private fun shouldBypassStaleFeed(reason: String, recordHealth: Boolean): Boolean {
         if (!recordHealth) return false
+        if (reason == "long-rebuffer" && verifiedRegionalTarget() != null) return true
         val active = currentRouteOrNull() ?: return false
         val remaining = recoveryIndices()
         val next = remaining.firstOrNull() ?: return false
@@ -1545,6 +1581,7 @@ class MainContentState(
             route.url, true, plan.candidates,
         )).firstOrNull() ?: return null
         if (first.transport != AulamaPlaybackTransport.RELAY) return null
+        if (playbackTransportPreferenceId != "auto" && first.id != playbackTransportPreferenceId) return null
         plan.opening = RelayStandby.advancingOpening(valid, remainingMs) {
             AulamaAccount.manager.prepareOpening(plan, first.id, Configs.videoPlayerUserAgent)
         } ?: return null
@@ -1995,15 +2032,19 @@ class MainContentState(
             return true
         }
         val viableRouteIndices = recoveryIndices()
-        val verifiedIndex = if (preferNewSource && automaticLiveRecovery()) {
-            val verified = recoveryPlan?.takeIf { it.opening?.isFresh() == true }
-            viableRouteIndices.firstOrNull { _currentChannel.routes[it].url == verified?.url }
-        } else null
+        val verifiedIndex = when {
+            !preferNewSource -> null
+            automaticLiveRecovery() -> {
+                val verified = recoveryPlan?.takeIf { it.opening?.isFresh() == true }
+                viableRouteIndices.firstOrNull { _currentChannel.routes[it].url == verified?.url }
+            }
+            else -> verifiedRegionalTarget()
+        }
         // Keep all remaining transports for a single source or a second pass.
         val nextTransport = nextAllowedTransport()
-        val switchSource = preferNewSource && viableRouteIndices.firstOrNull()?.let { index ->
+        val switchSource = verifiedIndex != null || (preferNewSource && viableRouteIndices.firstOrNull()?.let { index ->
             _currentChannel.routes.getOrNull(index)?.url?.let { it != currentRouteOrNull()?.url }
-        } == true
+        } == true)
         if (nextTransport != null && !switchSource) {
             val baseRoute = currentRouteOrNull() ?: return false
             transportAttemptCursor = nextTransport
