@@ -11,6 +11,24 @@ import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackMode
 
 class VideoPlayerFallbackPolicyTest {
+    @Test fun aBlankPreferredRelayMayUseNormalRecoveryOnlyAfterTheHdDeadline() {
+        fun eligible(
+            elapsed: Long = 15_000L, quality: ChannelQuality? = ChannelQuality.FULL_HD,
+            missing: Boolean = true, queued: Long = 0L, automatic: Boolean = true, backup: Boolean = true,
+        ) = canExpireBlankRelay(elapsed, quality, missing, queued, automatic, backup)
+        assertTrue(eligible())
+        assertTrue(eligible(elapsed = 21_000L))
+        assertFalse(eligible(elapsed = 14_999L))
+        assertFalse(eligible(quality = ChannelQuality.UHD_4K))
+        assertFalse(eligible(quality = ChannelQuality.UNKNOWN))
+        assertFalse(eligible(quality = null))
+        assertFalse(eligible(missing = false))
+        assertFalse(eligible(queued = 1L))
+        assertFalse(eligible(queued = -1L))
+        assertFalse(eligible(automatic = false))
+        assertFalse(eligible(backup = false))
+    }
+
     @Test fun aLateManifestCancelsTheSelectedRegionStartupProbe() {
         assertFalse(overdueInitialPlaylist(11_999L, false))
         assertTrue(overdueInitialPlaylist(12_000L, false))

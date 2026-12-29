@@ -554,6 +554,7 @@ class MainContentState(
             _currentPlaybackEpgProgramme == null && activeNetworkScope == currentIptvNetworkScope(context) &&
                 (nextAllowedTransport() != null || (!isManualRoute && recoveryIndices().isNotEmpty()))
         }
+        videoPlayerState.isAutomaticRegionTune = { opening.awaitingPicture && canCheckRegionalBackup() }
         videoPlayerState.cancelNeighbourWork = ::cancelNeighbours
         // During startup and recovery, use one of the two manifest checks
         // for an independent feed rather than racing only regional mirrors.
