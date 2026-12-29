@@ -219,28 +219,32 @@ internal class AulamaAccountManager(
     internal suspend fun resolveSlowPlan(
         session: AulamaAccountState.SignedIn,
         hedgeAfterMs: Long = 1_100L,
-        getPlan: suspend () -> List<AulamaPlanCandidate>,
+        getPlan: suspend (alternateConnection: Boolean) -> List<AulamaPlanCandidate>,
     ): List<AulamaPlanCandidate> = coroutineScope {
-        val primary = async { getPlan() }
+        // A transient failure is not a winning answer. Keep the other GET
+        // alive. An explicit empty plan or an authorization error is final.
+        suspend fun attempt(alternate: Boolean): List<AulamaPlanCandidate>? = try {
+            getPlan(alternate)
+        } catch (e: AulamaAccountApiException.HttpFailure) {
+            if (e.statusCode !in 502..504) throw e
+            null
+        } catch (e: IOException) {
+            if (e is AulamaAccountApiException || e is javax.net.ssl.SSLException) throw e
+            null
+        }
+        val primary = async { attempt(false) }
         val early = withTimeoutOrNull(hedgeAfterMs) { primary.await() }
         if (early != null) return@coroutineScope early
+        currentCoroutineContext().ensureActive()
         if (session !== _state.value || !isSuperAdmin()) {
             primary.cancel()
             return@coroutineScope emptyList()
         }
-        val backup = async {
-            try {
-                getPlan()
-            } catch (e: AulamaAccountApiException) {
-                throw e
-            } catch (_: IOException) {
-                primary.await()
-            }
-        }
+        val backup = async { attempt(true) }
         try {
             select {
-                primary.onAwait { it }
-                backup.onAwait { it }
+                primary.onAwait { it ?: backup.await().orEmpty() }
+                backup.onAwait { it ?: primary.await().orEmpty() }
             }
         } finally {
             primary.cancel()
@@ -272,12 +276,12 @@ internal class AulamaAccountManager(
                 val session = _state.value as? AulamaAccountState.SignedIn
                 if (session?.profile?.id != signedIn.profile.id || !isSuperAdmin()) return@withAccessToken emptyList()
                 var requests = 0
-                val fetch = suspend {
+                val fetch: suspend (Boolean) -> List<AulamaPlanCandidate> = { alternate ->
                     requests++
-                    gateway.resolveRelayPlan(token, url, referrer, userAgent)
+                    gateway.resolveRelayPlan(token, url, referrer, userAgent, alternate)
                 }
                 val resolved = try {
-                    candidates ?: if (knownRelay) resolveSlowPlan(session, getPlan = fetch) else fetch()
+                    candidates ?: if (knownRelay) resolveSlowPlan(session, getPlan = fetch) else fetch(false)
                 } finally {
                     trace("tokenMs=${tokenReady - start} planMs=${nowMs() - tokenReady} requests=$requests")
                 }

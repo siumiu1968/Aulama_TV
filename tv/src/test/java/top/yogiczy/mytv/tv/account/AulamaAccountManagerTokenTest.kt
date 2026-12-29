@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -14,6 +15,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class AulamaAccountManagerTokenTest {
     @Test
@@ -107,6 +109,71 @@ class AulamaAccountManagerTokenTest {
             awaitCancellation()
         }.isEmpty())
         assertEquals(6, calls)
+    }
+
+    @Test
+    fun overlappingPlanDoesNotLoseAValidReplyWhenOneConnectionFails() = runBlocking {
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+        val token = checkNotNull(manager.withAccessToken { it })
+        val session = manager.state.value as AulamaAccountState.SignedIn
+        for (failedBackup in listOf(false, true)) {
+            val calls = mutableListOf<Boolean>()
+            val backupStarted = CompletableDeferred<Unit>()
+            val result = withTimeout(2_000L) {
+                manager.resolveSlowPlan(session, 20L) { backup ->
+                    calls += backup
+                    if (backup) backupStarted.complete(Unit)
+                    backupStarted.await()
+                    if (backup == failedBackup) {
+                        if (backup) throw AulamaAccountApiException.HttpFailure(502)
+                        throw IOException("connection reset")
+                    }
+                    delay(20)
+                    gateway.resolveRelayPlan(token, "https://source.example/live", null, null)
+                }
+            }
+            assertEquals(listOf(false, true), calls)
+            assertEquals("jp_relay", result.single().id)
+        }
+        assertEquals(1, gateway.refreshCount)
+    }
+
+    @Test
+    fun twoUnavailablePlanConnectionsEndWithoutAThirdAttempt() = runBlocking {
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+        manager.withAccessToken { it }
+        val session = manager.state.value as AulamaAccountState.SignedIn
+        val attempts = mutableListOf<Boolean>()
+        val plan = withTimeout(1_000L) {
+            manager.resolveSlowPlan(session, 20L) { alternate ->
+                attempts += alternate
+                throw AulamaAccountApiException.HttpFailure(504)
+            }
+        }
+        assertTrue(plan.isEmpty())
+        assertEquals(listOf(false, true), attempts)
+    }
+
+    @Test
+    fun anAuthorizationFailureDoesNotStartASecondPlanRequest() = runBlocking {
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+        manager.withAccessToken { it }
+        val session = manager.state.value as AulamaAccountState.SignedIn
+        val calls = mutableListOf<Boolean>()
+        val failure = runCatching {
+            manager.resolveSlowPlan(session, 20L) { backup ->
+                calls += backup
+                throw AulamaAccountApiException.Unauthorized()
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is AulamaAccountApiException.Unauthorized)
+        assertEquals(listOf(false), calls)
     }
 
     @Test
@@ -266,6 +333,7 @@ class AulamaAccountManagerTokenTest {
             url: String,
             referrer: String?,
             userAgent: String?,
+            alternateConnection: Boolean,
         ): List<AulamaPlanCandidate> {
             planCount++
             return listOf(AulamaPlanCandidate(
