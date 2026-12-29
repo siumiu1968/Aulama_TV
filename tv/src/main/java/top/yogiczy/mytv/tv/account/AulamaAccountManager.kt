@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -72,6 +73,9 @@ internal class AulamaAccountManager(
     @Volatile private var accessToken: String? = null
     private var accessTokenExpiresAtMs: Long = 0L
     private val tokenMutex = Mutex()
+    private val loginLock = Any()
+    private var loginGeneration = 0L
+    private var pendingRenewal: Deferred<String?>? = null
 
     fun restoreSession() {
         operationJob?.cancel()
@@ -422,55 +426,80 @@ internal class AulamaAccountManager(
         scheduleRefresh(tokens.expiresInSeconds)
     }
 
-    private suspend fun validAccessToken(forceRefresh: Boolean): String? = tokenMutex.withLock {
-        val currentToken = accessToken
-        if (!forceRefresh &&
-            currentToken != null &&
-            nowMs() + ACCESS_TOKEN_EARLY_REFRESH_MS < accessTokenExpiresAtMs
-        ) {
-            return@withLock currentToken
-        }
-
-        val stored = refreshTokenStore.load() as? RefreshTokenLoadResult.Available
-            ?: return@withLock null
-        val tokens = try {
-            gateway.refresh(stored.token)
-        } catch (_: AulamaAccountApiException.Unauthorized) {
-            clearSession()
-            _state.value = AulamaAccountState.Guest("登入已過期，請重新配對")
-            return@withLock null
-        }
-        if (refreshTokenStore.save(tokens.refreshToken).isFailure) {
-            clearSession()
-            _state.value = AulamaAccountState.Guest("無法安全更新登入資料，已登出")
-            return@withLock null
-        }
-        accessToken = tokens.accessToken
-        accessTokenExpiresAtMs = nowMs() + tokens.expiresInSeconds * 1_000L
-        val currentProfile = (_state.value as? AulamaAccountState.SignedIn)?.profile
-        val profile = try {
-            gateway.getProfile(tokens.accessToken)
-        } catch (_: AulamaAccountApiException.Unauthorized) {
-            clearSession()
-            _state.value = AulamaAccountState.Guest("登入已過期，請重新配對")
-            return@withLock null
-        } catch (_: IOException) {
-            currentProfile
-        }
-        if (currentToken != null) {
-            if (currentProfile?.isSuperAdmin == true && profile?.isSuperAdmin == true &&
-                currentProfile.id == profile.id
-            ) {
-                AulamaPlaybackAuthorization.renew(currentToken, tokens.accessToken)
-            } else {
-                AulamaPlaybackAuthorization.clear()
+    // A channel change can cancel its plan GET, but a refresh may already
+    // have rotated the server-side credential. Share that work in account
+    // scope. A cancelled tune never resumes its own request.
+    private suspend fun validAccessToken(forceRefresh: Boolean): String? {
+        currentCoroutineContext().ensureActive()
+        val renewal = synchronized(loginLock) {
+            pendingRenewal?.takeUnless { it.isCompleted } ?: run {
+                val current = accessToken
+                if (!forceRefresh && current != null &&
+                    nowMs() + ACCESS_TOKEN_EARLY_REFRESH_MS < accessTokenExpiresAtMs
+                ) return current
+                val generation = loginGeneration
+                scope.async { renewAccessToken(generation) }.also { pendingRenewal = it }
             }
         }
-        if (profile != null) {
-            _state.value = AulamaAccountState.SignedIn(profile)
+        val token = renewal.await()
+        currentCoroutineContext().ensureActive()
+        return token?.takeIf { it == accessToken }
+    }
+
+    private suspend fun renewAccessToken(generation: Long): String? = tokenMutex.withLock {
+        val stored = synchronized(loginLock) {
+            if (generation != loginGeneration) return@withLock null
+            refreshTokenStore.load() as? RefreshTokenLoadResult.Available
+        } ?: return@withLock null
+        val previousToken = accessToken
+        val previousProfile = (_state.value as? AulamaAccountState.SignedIn)?.profile
+        val tokens: AulamaSessionTokens
+        val expiresAt: Long
+        val profile: AulamaAccountProfile?
+        try {
+            tokens = gateway.refresh(stored.token)
+            expiresAt = nowMs() + tokens.expiresInSeconds * 1_000L
+            synchronized(loginLock) {
+                if (generation != loginGeneration) return@withLock null
+                if (refreshTokenStore.save(tokens.refreshToken).isFailure) {
+                    clearSession()
+                    _state.value = AulamaAccountState.Guest("無法安全更新登入資料，已登出")
+                    return@withLock null
+                }
+            }
+            profile = try {
+                gateway.getProfile(tokens.accessToken)
+            } catch (rejected: AulamaAccountApiException.Unauthorized) {
+                throw rejected
+            } catch (_: IOException) {
+                previousProfile
+            }
+        } catch (_: AulamaAccountApiException.Unauthorized) {
+            synchronized(loginLock) {
+                if (generation == loginGeneration) {
+                    clearSession()
+                    _state.value = AulamaAccountState.Guest("登入已過期，請重新配對")
+                }
+            }
+            return@withLock null
         }
-        scheduleRefresh(tokens.expiresInSeconds)
-        tokens.accessToken
+        synchronized(loginLock) {
+            if (generation != loginGeneration) return@withLock null
+            accessTokenExpiresAtMs = expiresAt
+            accessToken = tokens.accessToken
+            if (previousToken != null) {
+                if (previousProfile?.isSuperAdmin == true && profile?.isSuperAdmin == true &&
+                    previousProfile.id == profile.id
+                ) {
+                    AulamaPlaybackAuthorization.renew(previousToken, tokens.accessToken)
+                } else {
+                    AulamaPlaybackAuthorization.clear()
+                }
+            }
+            if (profile != null) _state.value = AulamaAccountState.SignedIn(profile)
+            scheduleRefresh(tokens.expiresInSeconds)
+            tokens.accessToken
+        }
     }
 
     private suspend fun restoreWithToken(refreshToken: String) {
@@ -517,10 +546,13 @@ internal class AulamaAccountManager(
                     _state.value = AulamaAccountState.Guest("登入資料已清除")
                 }
             } catch (_: IOException) {
-                _state.value = currentSignedIn.copy(
-                    connectionNotice = "登入續期暫時中斷，將於稍後重試"
-                )
-                scheduleRefresh(90L)
+                synchronized(loginLock) {
+                    if (_state.value !== currentSignedIn || accessToken == null) return@launch
+                    _state.value = currentSignedIn.copy(
+                        connectionNotice = "登入續期暫時中斷，將於稍後重試"
+                    )
+                    scheduleRefresh(90L)
+                }
             }
         }
     }
@@ -539,7 +571,9 @@ internal class AulamaAccountManager(
         )
     }
 
-    private fun clearSession() {
+    private fun clearSession() = synchronized(loginLock) {
+        loginGeneration++
+        pendingRenewal = null
         accessToken = null
         accessTokenExpiresAtMs = 0L
         AulamaPlaybackAuthorization.clear()

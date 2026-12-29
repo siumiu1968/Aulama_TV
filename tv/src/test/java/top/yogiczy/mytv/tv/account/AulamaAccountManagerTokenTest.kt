@@ -1,7 +1,12 @@
 package top.yogiczy.mytv.tv.account
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.junit.Assert.assertEquals
@@ -154,11 +159,72 @@ class AulamaAccountManagerTokenTest {
         }
     }
 
+    @Test
+    fun cancelledTuneDoesNotDiscardARotationOrStartAnotherRefresh() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        var now = 0L
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { now }
+        assertEquals("access-1", manager.accessToken())
+        now += 260_000L
+        gateway.onRefresh = { started.complete(Unit); finish.await() }
+        val tune = async { manager.playbackCandidates("https://example.test/stream", null, null) }
+        withTimeout(2_000) { started.await() }
+        tune.cancelAndJoin()
+        val next = async { manager.accessToken() }
+        finish.complete(Unit)
+        assertEquals("access-2", withTimeout(2_000) { next.await() })
+        assertEquals(2, gateway.refreshCount)
+        assertEquals("refresh-2", (store.load() as RefreshTokenLoadResult.Available).token)
+        assertEquals(0, gateway.planCount)
+        manager.logout()
+    }
+
+    @Test
+    fun overlappingScheduledAndForegroundRenewalsShareOneRotation() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+        manager.accessToken()
+        gateway.onRefresh = { started.complete(Unit); finish.await() }
+        val scheduled = async { manager.accessToken(forceRefresh = true) }
+        withTimeout(2_000) { started.await() }
+        val foreground = async(start = CoroutineStart.UNDISPATCHED) { manager.accessToken(forceRefresh = true) }
+        finish.complete(Unit)
+        assertEquals("access-2", withTimeout(2_000) { scheduled.await() })
+        assertEquals("access-2", withTimeout(2_000) { foreground.await() })
+        assertEquals(2, gateway.refreshCount)
+        manager.logout()
+    }
+
+    @Test
+    fun logoutDuringRenewalCannotRestoreThePreviousSession() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+        manager.accessToken()
+        gateway.onRefresh = { started.complete(Unit); finish.await() }
+        val renewal = async { manager.accessToken(forceRefresh = true) }
+        withTimeout(2_000) { started.await() }
+        manager.logout()
+        finish.complete(Unit)
+        assertNull(withTimeout(2_000) { renewal.await() })
+        assertTrue(manager.state.value is AulamaAccountState.Guest)
+        assertSame(RefreshTokenLoadResult.Missing, store.load())
+    }
+
     private class FakeGateway : AulamaAccountGateway {
         var owner = "owner-1"
         var admin = true
         var planCount = 0
         var refreshCount = 0
+        var onRefresh: suspend () -> Unit = {}
 
         override suspend fun startDevicePairing(
             deviceName: String,
@@ -170,6 +236,7 @@ class AulamaAccountManagerTokenTest {
 
         override suspend fun refresh(refreshToken: String): AulamaSessionTokens {
             refreshCount += 1
+            onRefresh()
             return AulamaSessionTokens(
                 accessToken = "access-$refreshCount",
                 refreshToken = "refresh-$refreshCount",
