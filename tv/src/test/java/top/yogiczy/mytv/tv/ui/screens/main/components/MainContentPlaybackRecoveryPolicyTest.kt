@@ -116,6 +116,18 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertFalse(eligible(pass = 1))
     }
 
+    @Test fun selectedRelayReusesOnlyTheFreshRecoveryOpening() {
+        for (id in listOf("hk_relay", "jp_relay", "sg_relay")) {
+            assertTrue(canReuseLivePlan(id, retrying = true, verifiedOpening = true))
+            assertFalse(canReuseLivePlan(id, retrying = true, verifiedOpening = false))
+            assertFalse(canReuseLivePlan(id, retrying = false, verifiedOpening = true))
+        }
+        assertFalse(canReuseLivePlan("direct", true, true))
+        assertFalse(canReuseLivePlan("unknown", true, true))
+        assertTrue(canReuseLivePlan("auto", false, false))
+        assertTrue(canReuseLivePlan("auto", true, false))
+    }
+
     @Test fun onlyAFreshIndependentSourceStillInTheQueueCanTakeOverOnASelectedRelay() {
         val primary = ChannelRoute("https://example.test/main", ChannelQuality.UHD_4K, "4K 主線")
         val alias = ChannelRoute("https://example.test/mirror", ChannelQuality.UHD_4K, "同上游直連")

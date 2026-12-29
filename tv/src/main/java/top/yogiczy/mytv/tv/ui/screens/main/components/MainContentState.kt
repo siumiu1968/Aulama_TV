@@ -207,6 +207,15 @@ internal fun mayCheckRegionalBackup(
 ): Boolean = automaticSource && live && started && pass == 0 && currentId == preference &&
     (preference == "hk_relay" || preference == "jp_relay" || preference == "sg_relay")
 
+// Only automatic tuning may use neighbour plans. A selected relay can
+// reuse the specific live opening that won the recovery check.
+internal fun canReuseLivePlan(preference: String, retrying: Boolean, verifiedOpening: Boolean) =
+    when (preference) {
+        "auto" -> true
+        "hk_relay", "jp_relay", "sg_relay" -> retrying && verifiedOpening
+        else -> false
+    }
+
 internal fun regionalBackupIndex(
     current: ChannelRoute, routes: List<ChannelRoute>, remaining: List<Int>, verifiedUrl: String?,
 ): Int? = remaining.firstOrNull { index ->
@@ -1856,8 +1865,9 @@ class MainContentState(
     ) {
         val owner = AulamaAccount.manager.accountOwnerId()
         transportOwner = owner
-        val prepared = if (!startDirect && playbackTransportPreferenceId == "auto" &&
-            _currentPlaybackEpgProgramme == null && activeNetworkScope == currentIptvNetworkScope(context)
+        val prepared = if (!startDirect && _currentPlaybackEpgProgramme == null &&
+            activeNetworkScope == currentIptvNetworkScope(context) &&
+            canReuseLivePlan(playbackTransportPreferenceId, retrying, handoff?.opening?.isFresh() == true)
         ) {
             if (retrying) handoff?.takeIf { !isManualRoute && it.url == directRoute.url }
             else neighbourPlans[directRoute]
@@ -2121,7 +2131,9 @@ class MainContentState(
         routeAttemptOrder = prefix + targetIndex + viableRouteIndices.filterNot { it == targetIndex }
         routeAttemptCursor += 1
         _currentChannelUrlIdx = routeAttemptOrder[routeAttemptCursor]
-        prepareCurrentRoute(retrying = true, handoff = recoveryPlan.takeIf { forceSwitch })
+        prepareCurrentRoute(retrying = true, handoff = recoveryPlan.takeIf {
+            forceSwitch && (playbackTransportPreferenceId == "auto" || verifiedIndex == targetIndex)
+        })
         return true
     }
 
