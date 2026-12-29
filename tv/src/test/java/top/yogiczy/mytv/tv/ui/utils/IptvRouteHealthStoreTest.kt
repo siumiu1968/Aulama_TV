@@ -31,6 +31,29 @@ class IptvRouteHealthStoreTest {
         assertEquals(listOf(0, 1), mergeRouteAttemptOrder(routes, emptyList(), order(emptyMap()), 0))
     }
 
+    @Test fun anUnavailablePathDoesNotCancelAConfirmedShortageElsewhere() {
+        val store = IptvRouteHealthStore
+        val wifi = IptvNetworkScope.WIFI
+        val ids = listOf("direct", "hk_relay", "jp_relay", "sg_relay")
+        val routes = listOf(route("limited", ChannelQuality.FULL_HD, 0), route("spare", ChannelQuality.FULL_HD, 1))
+        val slow = store.withSupply(successfulHealth(3, 700), 0.44, now)
+        val unavailable = IptvRouteHealth(consecutiveFailures = 1, lastFailureAt = now)
+        fun first(vararg records: IptvRouteHealth, at: Long = now) = store.rankedIndices(
+            routes, ids.zip(records.asList()).associate { (id, record) ->
+                store.scopedCandidateKey(routes[0].url, id, wifi) to record
+            }, at, transportIds = ids, networkScope = wifi,
+        ).first()
+
+        assertEquals(1, first(slow, unavailable))
+        assertEquals(1, first(unavailable, slow))
+        assertEquals(0, first(slow, unavailable, successfulHealth(1, 900)))
+        assertEquals(0, first(slow, unavailable, at = now + store.cooldownDurationMs(1)))
+        // When the only tried path is cooling, the existing cooldown rule still applies.
+        assertEquals(1, first(unavailable))
+        assertEquals(0, first(unavailable, IptvRouteHealth()))
+        assertEquals(0, first(slow))
+    }
+
     @Test fun untestedRegionsDoNotHideAConfirmedSupplyShortageOnTheCurrentNetwork() {
         val store = IptvRouteHealthStore
         val wifi = IptvNetworkScope.WIFI

@@ -149,16 +149,18 @@ object IptvRouteHealthStore {
         }
     }
 
-    // An untried region has a neutral score. Do not let it mask starvation on
-    // two paths, or one starvation that actually stopped playback. Never mix networks.
+    // An untried region has a neutral score. A second path still in cooldown
+    // cannot disprove starvation. Reconsider it as soon as cooldown expires.
     private fun confirmedShortage(
         url: String, ids: List<String>, known: List<IptvRouteHealth>,
         health: Map<String, IptvRouteHealth>, network: IptvNetworkScope?, now: Long,
     ): Boolean {
-        if (network == null || network == IptvNetworkScope.UNKNOWN || known.isEmpty() ||
-            !known.all { supplyLimited(it, now) }
+        if (network == null || network == IptvNetworkScope.UNKNOWN ||
+            known.none { supplyLimited(it, now) } ||
+            known.any { !supplyLimited(it, now) && !isCoolingDown(it, now) }
         ) return false
         val scoped = ids.mapNotNull { health[scopedCandidateKey(url, it, network)] }
+        if (scoped.none { supplyLimited(it, now) }) return false
         if (scoped.size >= 2) return true
         val record = scoped.singleOrNull() ?: return false
         val failedAt = failedBufferAt(record)
