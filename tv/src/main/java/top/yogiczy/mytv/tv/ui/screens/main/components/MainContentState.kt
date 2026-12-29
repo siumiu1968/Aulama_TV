@@ -199,6 +199,15 @@ internal fun sharesLiveFeed(active: ChannelRoute, candidate: ChannelRoute): Bool
         (("主線" in active.label && "同上游" in candidate.label) ||
             ("同上游" in active.label && "主線" in candidate.label)))
 
+internal fun independentStandbys(candidates: Sequence<ChannelRoute>): List<ChannelRoute> {
+    val selected = mutableListOf<ChannelRoute>()
+    for (candidate in candidates) {
+        if (selected.none { sharesLiveFeed(it, candidate) }) selected += candidate
+        if (selected.size == 2) break
+    }
+    return selected
+}
+
 // A selected region may change feed, never region, on an early stall signal.
 // Leave the normal recovery deadline and manual source selection alone.
 internal fun mayCheckRegionalBackup(
@@ -591,11 +600,14 @@ class MainContentState(
                         }?.let { VerifiedBackup(region = it) }
                     }
                 }
-                // One independent playlist on a selected relay. No speculative video download.
-                for (source in sources.take(if (regional) 1 else 2 - checks.size)) {
+                // After 12 s with no manifest, use both slots on the selected
+                // relay. An ordinary rebuffer still checks only one playlist.
+                for (source in sources.take(if (regional && !startup) 1 else 2 - checks.size)) {
                     checks.add {
                         delay(1_100L)
-                        if (!valid()) null else verifyRecoverySource(source, ::valid)?.let { VerifiedBackup(source = it) }
+                        if (!valid()) null else verifyRecoverySource(
+                            source, ::valid, retryUnchanged = regional && startup,
+                        )?.let { VerifiedBackup(source = it) }
                     }
                 }
                 val winner = RelayStandby.firstVerified(checks) ?: return@standby false
@@ -1560,12 +1572,13 @@ class MainContentState(
 
     private fun recoverySources(): List<ChannelRoute> {
         val active = currentRouteOrNull() ?: return emptyList()
-        return recoveryIndices().asSequence().map { _currentChannel.routes[it] }.filter {
+        val eligible = recoveryIndices().asSequence().map { _currentChannel.routes[it] }.filter {
             !sharesLiveFeed(active, it) && !ChannelUtil.isHybridWebViewUrl(it.url) &&
                 eligibleRelayInput(it.url, it.url.startsWith("http://") && watchedViaRelay(
                     it.url, activeNetworkScope, selectionTransportIds(), IptvRouteHealthStore.snapshot(),
                 ))
-        }.distinctBy { it.url }.take(2).toList()
+        }
+        return independentStandbys(eligible)
     }
 
     private fun shouldBypassStaleFeed(reason: String, recordHealth: Boolean): Boolean {
@@ -1589,6 +1602,7 @@ class MainContentState(
 
     private suspend fun verifyRecoverySource(
         route: ChannelRoute, valid: () -> Boolean,
+        retryUnchanged: Boolean = false,
         remainingMs: () -> Long = { 0L },
         onPlan: (AulamaAccountManager.PreparedPlan) -> Unit = {},
     ): AulamaAccountManager.PreparedPlan? {
@@ -1602,7 +1616,7 @@ class MainContentState(
         )).firstOrNull() ?: return null
         if (first.transport != AulamaPlaybackTransport.RELAY) return null
         if (playbackTransportPreferenceId != "auto" && first.id != playbackTransportPreferenceId) return null
-        plan.opening = RelayStandby.advancingOpening(valid, remainingMs) {
+        plan.opening = RelayStandby.advancingOpening(valid, remainingMs, retryUnchanged) {
             AulamaAccount.manager.prepareOpening(plan, first.id, Configs.videoPlayerUserAgent)
         } ?: return null
         return plan

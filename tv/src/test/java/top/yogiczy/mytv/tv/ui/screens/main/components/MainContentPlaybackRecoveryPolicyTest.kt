@@ -10,6 +10,17 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun twoStandbySlotsMustNotBothCheckOneUpstream() {
+        val primary = ChannelRoute("https://example.test/a", ChannelQuality.UHD_4K, "4K 主線")
+        val mirror = primary.copy(url = "https://example.test/b", label = "4K 同上游直連")
+        val hd = ChannelRoute("https://example.test/c", ChannelQuality.FULL_HD)
+        val extra = hd.copy(url = "https://example.test/d")
+        assertEquals(listOf(primary, hd), independentStandbys(sequenceOf(primary, mirror, hd, extra)))
+        assertEquals(listOf(mirror, hd), independentStandbys(sequenceOf(mirror, primary, mirror, hd)))
+        assertEquals(listOf(hd), independentStandbys(sequenceOf(hd, hd)))
+        assertTrue(independentStandbys(emptySequence()).isEmpty())
+    }
+
     @Test fun aSelectedRegionCanRetryASlowPlanWithinTheExistingLiveDeadline() {
         assertTrue(shouldRaceLivePlan("hk_relay", false, true) { false })
         assertFalse(shouldRaceLivePlan("hk_relay", true, true) { true })
