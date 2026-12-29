@@ -116,6 +116,15 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertFalse(eligible(pass = 1))
     }
 
+    @Test fun missingInitialPlaylistMayUseAnIndependentBackupOnlyWithinTheSelectedRegion() {
+        fun eligible(manual: Boolean = false, current: String = "hk_relay", pass: Int = 0) =
+            mayCheckRegionalBackup("hk_relay", current, !manual, true, false, pass, missingPlaylist = true)
+        assertTrue(eligible())
+        assertFalse(eligible(manual = true))
+        assertFalse(eligible(current = "sg_relay"))
+        assertFalse(eligible(pass = 1))
+    }
+
     @Test fun selectedRelayReusesOnlyTheFreshRecoveryOpening() {
         for (id in listOf("hk_relay", "jp_relay", "sg_relay")) {
             assertTrue(canReuseLivePlan(id, retrying = true, verifiedOpening = true))

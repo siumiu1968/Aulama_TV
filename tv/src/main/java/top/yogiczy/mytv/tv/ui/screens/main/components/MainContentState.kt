@@ -203,8 +203,8 @@ internal fun sharesLiveFeed(active: ChannelRoute, candidate: ChannelRoute): Bool
 // Leave the normal recovery deadline and manual source selection alone.
 internal fun mayCheckRegionalBackup(
     preference: String, currentId: String?, automaticSource: Boolean, live: Boolean,
-    started: Boolean, pass: Int,
-): Boolean = automaticSource && live && started && pass == 0 && currentId == preference &&
+    started: Boolean, pass: Int, missingPlaylist: Boolean = false,
+): Boolean = automaticSource && live && (started || missingPlaylist) && pass == 0 && currentId == preference &&
     (preference == "hk_relay" || preference == "jp_relay" || preference == "sg_relay")
 
 // Only automatic tuning may use neighbour plans. A selected relay can
@@ -554,12 +554,20 @@ class MainContentState(
             val attempts = transportAttempts
             val network = activeNetworkScope
             val preference = playbackTransportPreferenceId
-            val regional = !startup && canCheckRegionalBackup()
-            if (!regional && preference != "auto") return@standby false
+            val regional = preference != "auto"
+            if (regional && startup) {
+                if (isManualRoute || currentPlaybackTransport() != AulamaPlaybackTransport.RELAY ||
+                    preference != currentPlaybackCandidate()?.id
+                ) return@standby false
+                // Repeated gateway failures can leave no initial playlist at all.
+                // Keep the normal 4K decoder grace once any manifest arrives.
+                delay(IptvPlaybackHealthPolicy.longRebufferTimeoutMs)
+            }
             fun valid() = generation == transportResolutionGeneration && cursor == transportAttemptCursor &&
                 attempts === transportAttempts && !isManualRoute && _currentPlaybackEpgProgramme == null &&
                 playbackTransportPreferenceId == preference && relayPlanAllowed() &&
-                currentIptvNetworkScope(context) == network && videoPlayerState.isPlaybackForeground
+                currentIptvNetworkScope(context) == network && videoPlayerState.isPlaybackForeground &&
+                (!regional || (canCheckRegionalBackup() && (!startup || videoPlayerState.relayPlaylistOverdue)))
             if (!valid()) return@standby false
             val alternatives = if (regional) emptyList() else attempts.drop(cursor + 1)
             val nowNews = currentRouteOrNull()?.url == NOW_NEWS_ENTRY
@@ -1528,6 +1536,7 @@ class MainContentState(
     private fun canCheckRegionalBackup() = mayCheckRegionalBackup(
         playbackTransportPreferenceId, currentPlaybackCandidate()?.id, !isManualRoute,
         _currentPlaybackEpgProgramme == null, !opening.awaitingPicture, routeAttemptPass,
+        missingPlaylist = videoPlayerState.relayPlaylistOverdue,
     ) && relayPlanAllowed() && activeNetworkScope == currentIptvNetworkScope(context)
 
     private fun verifiedRegionalTarget(): Int? {
@@ -1561,7 +1570,9 @@ class MainContentState(
 
     private fun shouldBypassStaleFeed(reason: String, recordHealth: Boolean): Boolean {
         if (!recordHealth) return false
-        if (reason == "long-rebuffer" && verifiedRegionalTarget() != null) return true
+        if ((reason == "long-rebuffer" || reason == "first-frame-timeout") &&
+            verifiedRegionalTarget() != null
+        ) return true
         val active = currentRouteOrNull() ?: return false
         val remaining = recoveryIndices()
         val next = remaining.firstOrNull() ?: return false

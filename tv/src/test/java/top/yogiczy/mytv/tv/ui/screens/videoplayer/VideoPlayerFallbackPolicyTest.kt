@@ -11,6 +11,13 @@ import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackMode
 
 class VideoPlayerFallbackPolicyTest {
+    @Test fun aLateManifestCancelsTheSelectedRegionStartupProbe() {
+        assertFalse(overdueInitialPlaylist(11_999L, false))
+        assertTrue(overdueInitialPlaylist(12_000L, false))
+        assertFalse(overdueInitialPlaylist(13_000L, true))
+        assertFalse(overdueInitialPlaylist(13_000L, null))
+    }
+
     @Test fun aLiveDecoderSwitchAfterLosingPictureDoesNotStartAnotherColdTune() {
         assertEquals(7_000L, decoderSwitchTimeoutMs(30_000L, interrupted = true) { true })
         assertEquals(7_000L, decoderSwitchTimeoutMs(15_000L, interrupted = true) { true })

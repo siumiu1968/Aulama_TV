@@ -156,6 +156,9 @@ internal enum class RelayCheckpoint {
         this == RETRY || (this == INITIAL && playlistReceived == false)
 }
 
+internal fun overdueInitialPlaylist(elapsedMs: Long, received: Boolean?): Boolean =
+    elapsedMs >= IptvPlaybackHealthPolicy.longRebufferTimeoutMs && RelayCheckpoint.INITIAL.applies(received)
+
 // A player can report READY and advance the audio clock with no picture.
 // Only use this check while awaiting the first frame of an automatic relay retry.
 internal fun missingRelayPicture(
@@ -319,6 +322,13 @@ class VideoPlayerState(
         available = hasReadyStallBackup,
     )
     internal var confirmRelayStandby: suspend (Boolean) -> Boolean = { false }
+    internal val relayPlaylistOverdue: Boolean
+        get() = canResumeLive && !hasRenderedFirstFrame && isBuffering && !isPlaying &&
+            currentRoute?.relayHls == true && metadata.videoWidth <= 0 && metadata.videoHeight <= 0 &&
+            overdueInitialPlaylist(
+                System.currentTimeMillis() - playbackHealthWindow.attemptStartedAtMs,
+                (instance as? Media3VideoPlayer)?.receivedRelayPlaylist,
+            )
     private var standbyJob: Job? = null
     internal var onRelayDrain: (RelayDrainMonitor.Action, Long) -> Unit = { _, _ -> }
 
