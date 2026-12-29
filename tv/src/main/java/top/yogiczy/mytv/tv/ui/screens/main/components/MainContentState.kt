@@ -214,7 +214,11 @@ internal fun bypassStaleFeed(
     if (!automaticLive || !independentBackup) return false
     // A cold tune can also lose its upstream. A regional probe winning
     // early is not a timeout and must retain its place in the queue.
-    if (!alreadyPlaying) return reason == "first-frame-timeout" && (verified || missedManifestDeadline)
+    if (!alreadyPlaying) return when (reason) {
+        "first-frame-timeout" -> verified || missedManifestDeadline
+        "source-error" -> verified
+        else -> false
+    }
     return when (reason) {
         "playlist-stuck" -> true
         "first-frame-timeout", "long-rebuffer", "source-error" -> verified || previousRelayFailed
@@ -244,6 +248,16 @@ private data class LiveReturn(
 internal fun prepareCompetingRelay(
     relay: Boolean, automatic: Boolean, terminal: Boolean,
 ): Boolean = relay && automatic && !terminal
+
+// Only race the lightweight plan GET. A selected region should not silently
+// fall through to direct because a single request missed the tune deadline.
+internal fun shouldRaceLivePlan(
+    preference: String, startDirect: Boolean, live: Boolean, hasRelayHistory: () -> Boolean,
+): Boolean = live && !startDirect && when (preference) {
+    "auto" -> hasRelayHistory()
+    "hk_relay", "jp_relay", "sg_relay" -> true
+    else -> false
+}
 
 // A new playlist proves recovery from a frozen manifest, but says nothing
 // about a slow segment download. Let the backup finish before returning to
@@ -1814,22 +1828,23 @@ class MainContentState(
         neighbourPlans.clear()
         if (prepared != null) log.d("TVTune preparedPlan retry=$retrying opening=${prepared.opening != null}")
         transportResolutionJob = coroutineScope.launch {
-            val knownRelay = !startDirect && playbackTransportPreferenceId == "auto" &&
-                _currentPlaybackEpgProgramme == null && run {
-                    val network = currentIptvNetworkScope(context)
-                    val health = IptvRouteHealthStore.snapshot()
-                    selectionTransportIds().any { id ->
-                        id.endsWith("_relay") &&
-                            (health[IptvRouteHealthStore.scopedCandidateKey(baseRoute.url, id, network)]?.successCount ?: 0) > 0
-                    }
+            val racePlan = shouldRaceLivePlan(
+                playbackTransportPreferenceId, startDirect, live = _currentPlaybackEpgProgramme == null,
+            ) {
+                val network = currentIptvNetworkScope(context)
+                val health = IptvRouteHealthStore.snapshot()
+                selectionTransportIds().any { id ->
+                    id.endsWith("_relay") &&
+                        (health[IptvRouteHealthStore.scopedCandidateKey(baseRoute.url, id, network)]?.successCount ?: 0) > 0
                 }
+            }
             val resolved = withTimeoutOrNull(RELAY_RESOLUTION_TIMEOUT_MS) {
                 AulamaAccount.manager.playbackCandidates(
                     url = directRoute.url,
                     referrer = directRoute.referrer,
                     userAgent = directRoute.userAgent,
                     prepared = prepared,
-                    knownRelay = knownRelay,
+                    knownRelay = racePlan,
                     trace = { log.d("TVTune $it") },
                 )
             } ?: AulamaPlaybackPolicy.candidates(directRoute.url, false, emptyList())

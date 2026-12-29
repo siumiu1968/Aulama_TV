@@ -7,9 +7,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
+import top.yogiczy.mytv.tv.account.NOW_NEWS_ENTRY
 
 class IptvRouteHealthStoreTest {
     private val now = 10_000_000L
+
+    @Test fun refreshableNewsBreaksOnlyAnUntriedRelayTie() {
+        val store = IptvRouteHealthStore
+        val routes = listOf("other", NOW_NEWS_ENTRY).mapIndexed { i, url ->
+            route(url, ChannelQuality.FULL_HD, i)
+        }
+        val ids = listOf("direct", "hk_relay")
+        val wifi = IptvNetworkScope.WIFI
+        val news = store.scopedCandidateKey(NOW_NEWS_ENTRY, "hk_relay", wifi)
+        val other = store.scopedCandidateKey("other", "hk_relay", wifi)
+        fun order(records: Map<String, IptvRouteHealth>, transports: List<String> = ids) =
+            store.rankedIndices(routes, records, now, transportIds = transports, networkScope = wifi)
+        assertEquals(listOf(1, 0), order(emptyMap()))
+        assertEquals(listOf(0, 1), order(emptyMap(), listOf("direct")))
+        assertEquals(listOf(0, 1), order(mapOf(other to successfulHealth(3, 900))))
+        assertEquals(listOf(0, 1), order(mapOf(news to IptvRouteHealth(failureCount = 1, lastFailureAt = now))))
+        assertEquals(listOf(0, 1), mergeRouteAttemptOrder(routes, listOf("other"), order(emptyMap()), null))
+        assertEquals(listOf(0, 1), mergeRouteAttemptOrder(routes, emptyList(), order(emptyMap()), 0))
+    }
+
+    @Test fun untestedRegionsDoNotHideAConfirmedSupplyShortageOnTheCurrentNetwork() {
+        val store = IptvRouteHealthStore
+        val wifi = IptvNetworkScope.WIFI
+        val ids = listOf("direct", "hk_relay", "jp_relay", "sg_relay")
+        val routes = listOf(route("slow", ChannelQuality.FULL_HD, 0), route("other", ChannelQuality.FULL_HD, 1))
+        val direct = store.scopedCandidateKey("slow", "direct", wifi)
+        val hk = store.scopedCandidateKey("slow", "hk_relay", wifi)
+        val slow = store.withSupply(successfulHealth(4, 700), .42, now)
+        val failed = slow.copy(lastFailedBufferAt = now, lastFailureAt = now, lastBufferIssueAt = now)
+        val both = mapOf(direct to slow, hk to slow)
+        fun order(records: Map<String, IptvRouteHealth>, time: Long = now, scope: IptvNetworkScope = wifi) =
+            store.rankedIndices(routes, records, time, transportIds = ids, networkScope = scope)
+        assertEquals(listOf(1, 0), order(both))
+        assertEquals(listOf(1, 0), order(mapOf(hk to failed)))
+        assertEquals(listOf(0, 1), order(mapOf(hk to slow)))
+        assertEquals(listOf(0, 1), order(both + (hk to successfulHealth(2, 900))))
+        assertEquals(listOf(0, 1), order(both, scope = IptvNetworkScope.VPN))
+        assertEquals(listOf(0, 1), order(both, now + BUFFER_ISSUE_PROFILE_EXPIRY_MS + 1))
+        assertEquals(listOf(0, 1), order(mapOf(store.candidateKey("slow", "direct") to failed)))
+    }
 
     @Test
     fun untestedDirectIsOnlyTriedForHttpsHdDuringAPairedOutage() {

@@ -10,6 +10,15 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun aSelectedRegionCanRetryASlowPlanWithinTheExistingLiveDeadline() {
+        assertTrue(shouldRaceLivePlan("hk_relay", false, true) { false })
+        assertFalse(shouldRaceLivePlan("hk_relay", true, true) { true })
+        assertFalse(shouldRaceLivePlan("hk_relay", false, false) { true })
+        assertFalse(shouldRaceLivePlan("direct", false, true) { true })
+        assertFalse(shouldRaceLivePlan("auto", false, true) { false })
+        assertTrue(shouldRaceLivePlan("auto", false, true) { true })
+    }
+
     @Test fun advancingManifestCannotCancelBackupAfterSegmentStarvation() {
         assertFalse(canPollInterruptedFeed("long-rebuffer", terminal = false))
         assertTrue(canPollInterruptedFeed("long-rebuffer", terminal = true))
@@ -63,6 +72,13 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertFalse(bypassStaleFeed(reason, true, false, false, true, true, missedManifestDeadline = true))
         assertFalse(bypassStaleFeed(reason, false, false, true, true, true, missedManifestDeadline = true))
         assertFalse(bypassStaleFeed("source-error", true, false, true, true, false, missedManifestDeadline = true))
+    }
+
+    @Test fun coldSourceErrorUsesAnAlreadyVerifiedIndependentBackupOnlyOnAutomaticLive() {
+        assertTrue(bypassStaleFeed("source-error", true, false, true, false, true))
+        assertFalse(bypassStaleFeed("source-error", true, false, true, true, false))
+        assertFalse(bypassStaleFeed("source-error", false, false, true, true, true))
+        assertFalse(bypassStaleFeed("source-error", true, false, false, true, true))
     }
 
     @Test fun legacyInputsRequireAProvenRelayAndNeverAcceptEmbeddedCredentials() {
