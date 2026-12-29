@@ -44,6 +44,53 @@ class AulamaAccountManagerTokenTest {
     }
 
     @Test
+    fun relayRenewalStartsWhenTheStandbyWindowWouldClose() = runBlocking {
+        var now = 0L
+        val gateway = FakeGateway()
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { now }
+        manager.accessToken()
+        val url = "https://source.example/live"
+        assertEquals(45_000L, manager.refreshDelayMs(90L)) // Retry after a network error.
+        now = 1_700L // Time spent waiting for a profile after receiving the token.
+        now += manager.refreshDelayMs(300L)
+        assertEquals(220_000L, now)
+        now--
+        checkNotNull(manager.prepareRelayPlan(url, null, null))
+        now++
+        assertNull(manager.prepareRelayPlan(url, null, null))
+        assertEquals(1, gateway.refreshCount)
+
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        gateway.onRefresh = { started.complete(Unit); finish.await() }
+        val renewal = async { manager.accessToken(forceRefresh = true) }
+        withTimeout(2_000) { started.await() }
+        val standby = async(start = CoroutineStart.UNDISPATCHED) { manager.prepareRelayPlan(url, null, null) }
+        finish.complete(Unit)
+        withTimeout(2_000) {
+            renewal.await()
+            checkNotNull(standby.await())
+        }
+        assertEquals(2, gateway.refreshCount)
+        assertEquals(2, gateway.planCount)
+        manager.logout()
+    }
+
+    @Test
+    fun directOnlyAndShortSessionsKeepTheirRenewalSchedule() = runBlocking {
+        val gateway = FakeGateway().apply { admin = false }
+        val store = MemoryRefreshTokenStore().apply { save("refresh-0") }
+        val manager = AulamaAccountManager(gateway, store, "TV", "test") { 0L }
+        manager.accessToken()
+        assertEquals(240_000L, manager.refreshDelayMs(300L))
+        assertEquals(45_000L, manager.refreshDelayMs(90L))
+        assertEquals(5_000L, manager.refreshDelayMs(8L))
+        assertNull(manager.prepareRelayPlan("https://source.example/live", null, null))
+        manager.logout()
+    }
+
+    @Test
     fun `neighbour planning never refreshes or authorizes and reuse requires a fresh exact match`() = runBlocking {
         var now = 0L
         val gateway = FakeGateway()

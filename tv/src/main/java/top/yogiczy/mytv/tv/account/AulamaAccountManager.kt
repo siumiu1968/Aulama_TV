@@ -201,7 +201,7 @@ internal class AulamaAccountManager(
         if (!session.profile.isSuperAdmin) return null
         val started = nowMs()
         val token = tokenMutex.withLock {
-            accessToken?.takeIf { started + ACCESS_TOKEN_EARLY_REFRESH_MS + PLAN_TTL_MS < accessTokenExpiresAtMs }
+            accessToken?.takeIf { started + PLAN_REFRESH_LEAD_MS < accessTokenExpiresAtMs }
         } ?: return null
         val plan = try {
             gateway.resolveRelayPlan(token, url, referrer, userAgent)
@@ -533,15 +533,21 @@ internal class AulamaAccountManager(
         completeAuthorization(tokens)
     }
 
+    internal fun refreshDelayMs(expiresInSeconds: Long): Long {
+        if (expiresInSeconds <= 10L) return 5_000L
+        if (expiresInSeconds <= 120L) return expiresInSeconds / 2L * 1_000L
+        val regular = expiresInSeconds * 1_000L - ACCESS_TOKEN_EARLY_REFRESH_MS
+        if (!isSuperAdmin()) return regular
+        // Start renewal when a standby plan would no longer fit. Profile
+        // fetching has already consumed part of this token's lifetime.
+        return (accessTokenExpiresAtMs - nowMs() - PLAN_REFRESH_LEAD_MS).coerceIn(5_000L, regular)
+    }
+
     private fun scheduleRefresh(expiresInSeconds: Long) {
         refreshJob?.cancel()
-        val refreshAfterSeconds = when {
-            expiresInSeconds <= 10L -> 5L
-            expiresInSeconds <= 120L -> expiresInSeconds / 2L
-            else -> expiresInSeconds - 60L
-        }
+        val waitMs = refreshDelayMs(expiresInSeconds)
         refreshJob = scope.launch {
-            delay(refreshAfterSeconds.coerceAtLeast(1L) * 1_000L)
+            delay(waitMs)
             val currentSignedIn = _state.value as? AulamaAccountState.SignedIn ?: return@launch
             try {
                 if (validAccessToken(forceRefresh = true) == null &&
@@ -587,6 +593,7 @@ internal class AulamaAccountManager(
     private companion object {
         const val PLAN_TTL_MS = 20_000L
         const val ACCESS_TOKEN_EARLY_REFRESH_MS = 60_000L
+        const val PLAN_REFRESH_LEAD_MS = ACCESS_TOKEN_EARLY_REFRESH_MS + PLAN_TTL_MS
     }
 }
 
