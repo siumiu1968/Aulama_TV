@@ -6,6 +6,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveVideoStartTest {
+    @Test fun aGuardedPictureWaitingForMoreMediaIsNotADecoderFailure() {
+        val gate = LiveVideoStart()
+        val floor = LiveEdge(10L, null)
+        assertFalse(gate.awaitingLiveSupply(floor))
+        assertFalse(gate.update(rendered = true, playing = false))
+        assertTrue(gate.awaitingLiveSupply(floor))
+        assertFalse(gate.awaitingLiveSupply(null))
+        assertTrue(gate.update(rendered = false, playing = true))
+        assertFalse(gate.awaitingLiveSupply(floor))
+        assertFalse(gate.update(rendered = false, playing = false))
+        assertFalse(gate.awaitingLiveSupply(floor))
+    }
+
     @Test fun liveIoRecoveryCannotRewindToTheOldDefault() {
         val gate = LiveVideoStart()
         assertFalse(gate.wouldReplay(true, 21_856, 8_000))
@@ -53,6 +66,30 @@ class LiveVideoStartTest {
         assertEquals(1, window.record(41_000))
         window.clear()
         assertEquals(1, window.record(41_010))
+    }
+
+    @Test fun shortAudioBurstKeepsMovingLiveVideoButSustainedLossRecovers() {
+        val window = AudioUnderrunWindow()
+        for (i in 1..4) {
+            window.record(i * 1_200L, 13_000 + i * 3)
+            assertFalse(window.shouldRecover(20_772L))
+        }
+        window.record(6_000L, 13_015)
+        assertTrue(window.shouldRecover(20_772L))
+        window.record(26_000L, 14_000)
+        assertFalse(window.shouldRecover(0L))
+    }
+
+    @Test fun lowReserveOrStalledOrUnknownVideoStillRecoversAtThreeEpisodes() {
+        for (last in listOf(31, 30, 1, null)) {
+            val window = AudioUnderrunWindow()
+            window.record(1_200L, 25)
+            window.record(2_400L, 30)
+            assertFalse(window.shouldRecover(0L))
+            window.record(3_600L, last)
+            assertTrue(window.shouldRecover(500L))
+            assertEquals(last != 31, window.shouldRecover(17_216L))
+        }
     }
 
     @Test fun posterIsNotPlaybackAndRebufferDoesNotRestartLearning() {

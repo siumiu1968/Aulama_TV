@@ -5,6 +5,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 import top.yogiczy.mytv.core.data.utils.SP
+import top.yogiczy.mytv.tv.account.NOW_NEWS_ENTRY
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
@@ -96,6 +97,7 @@ object IptvRouteHealthStore {
                 .thenByDescending { evidence[it].stable }
                 .thenByDescending { evidence[it].score }
                 .thenByDescending { routes[it].quality.rank }
+                .thenByDescending { evidence[it].preferFreshNews }
                 .thenBy { routes[it].sourceOrder }
         )
     }
@@ -104,7 +106,9 @@ object IptvRouteHealthStore {
     @Synchronized
     internal fun snapshot(): Map<String, IptvRouteHealth> = read()
 
-    private data class RouteEvidence(val coolingDown: Boolean, val stable: Boolean, val score: Double)
+    private data class RouteEvidence(
+        val coolingDown: Boolean, val stable: Boolean, val score: Double, val preferFreshNews: Boolean,
+    )
 
     private fun routeEvidence(
         routes: List<ChannelRoute>,
@@ -131,6 +135,7 @@ object IptvRouteHealthStore {
             val score = candidates.maxOf { performanceScore(it, now, route.quality, supports4k) }
             val adjusted = when {
                 !stable && relayPairStalled(route.url, ids, health, networkScope, now) -> min(40.0, score)
+                confirmedShortage(route.url, ids, known, health, networkScope, now) -> min(46.0, score)
                 deferUhd -> min(49.0, score)
                 else -> score
             }
@@ -138,8 +143,29 @@ object IptvRouteHealthStore {
                 coolingDown = known.isNotEmpty() && known.all { isCoolingDown(it, now) },
                 stable = stable,
                 score = adjusted - autoSelectionPenalty(route.url),
+                // Only break an otherwise equal cold start. Keep direct-only ordering intact.
+                preferFreshNews = route.url == NOW_NEWS_ENTRY && "hk_relay" in ids && known.isEmpty(),
             )
         }
+    }
+
+    // An untried region has a neutral score. A second path still in cooldown
+    // cannot disprove starvation. Reconsider it as soon as cooldown expires.
+    private fun confirmedShortage(
+        url: String, ids: List<String>, known: List<IptvRouteHealth>,
+        health: Map<String, IptvRouteHealth>, network: IptvNetworkScope?, now: Long,
+    ): Boolean {
+        if (network == null || network == IptvNetworkScope.UNKNOWN ||
+            known.none { supplyLimited(it, now) } ||
+            known.any { !supplyLimited(it, now) && !isCoolingDown(it, now) }
+        ) return false
+        val scoped = ids.mapNotNull { health[scopedCandidateKey(url, it, network)] }
+        if (scoped.none { supplyLimited(it, now) }) return false
+        if (scoped.size >= 2) return true
+        val record = scoped.singleOrNull() ?: return false
+        val failedAt = failedBufferAt(record)
+        return failedAt > 0L && now - failedAt in 0L..BUFFER_ISSUE_PROFILE_EXPIRY_MS &&
+            record.stableWatchSinceBufferIssueMs < 60_000L && record.lastStableAt < failedAt
     }
 
     internal fun learnedScores(
@@ -608,18 +634,17 @@ object IptvRouteHealthStore {
     internal fun learnedMode(health: IptvRouteHealth?): IptvPlaybackMode? = health?.preferredPlaybackMode
         ?.let { value -> runCatching { IptvPlaybackMode.valueOf(value) }.getOrNull() }
 
-    // Keep the learned decoder for this exact path. A fresh, automatic live HLS
-    // session on current Android can use Media3's fragment buffer immediately.
+    // A preference for a new live feed never overrides a learned or explicit choice.
     internal fun initialLiveMode(
         health: IptvRouteHealth?,
-        automaticHls: Boolean,
+        preferMedia3: Boolean,
         userChosePlayer: Boolean,
         sdk: Int,
         previousAttempt: IptvPlaybackMode? = null,
     ): IptvPlaybackMode? {
         if (userChosePlayer) return null
         val learned = learnedMode(health)
-        if (!automaticHls || sdk < 26) return learned
+        if (!preferMedia3 || sdk < 26) return learned
         return when {
             previousAttempt == null -> learned ?: IptvPlaybackMode.MEDIA3
             // If a learned mode already failed this pass, give the other engine a turn.

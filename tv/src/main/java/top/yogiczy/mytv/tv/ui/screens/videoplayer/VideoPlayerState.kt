@@ -156,11 +156,27 @@ internal enum class RelayCheckpoint {
         this == RETRY || (this == INITIAL && playlistReceived == false)
 }
 
+internal fun overdueInitialPlaylist(elapsedMs: Long, received: Boolean?): Boolean =
+    elapsedMs >= IptvPlaybackHealthPolicy.longRebufferTimeoutMs && RelayCheckpoint.INITIAL.applies(received)
+
+internal fun canExpireBlankRelay(
+    elapsedMs: Long, quality: ChannelQuality?, missingPlaylist: Boolean, queuedMs: Long,
+    automaticRegionTune: Boolean, fallbackAvailable: Boolean,
+): Boolean = elapsedMs >= IptvPlaybackHealthPolicy.firstFrameTimeoutMs &&
+    quality != null && quality != ChannelQuality.UHD_4K && quality != ChannelQuality.UNKNOWN &&
+    missingPlaylist && queuedMs == 0L && automaticRegionTune && fallbackAvailable
+
 // A player can report READY and advance the audio clock with no picture.
 // Only use this check while awaiting the first frame of an automatic relay retry.
 internal fun missingRelayPicture(
     playing: Boolean, buffering: Boolean, width: Int, height: Int, hasBackup: Boolean,
 ): Boolean = playing && !buffering && width > 0 && height > 0 && hasBackup
+
+internal fun decoderSwitchTimeoutMs(
+    previousMs: Long, interrupted: Boolean, liveFallback: () -> Boolean,
+): Long = if (interrupted && liveFallback()) {
+    minOf(previousMs, IptvPlaybackHealthPolicy.liveRecoveryTimeoutMs)
+} else previousMs
 
 internal fun shouldTryFirstFrameDecoderFallback(
     quality: ChannelQuality?,
@@ -306,6 +322,7 @@ class VideoPlayerState(
     private var degradedReported = false
     internal var hasReadyStallBackup: () -> Boolean = { false }
     internal var hasLiveFallback: () -> Boolean = { false }
+    internal var isAutomaticRegionTune: () -> Boolean = { false }
     internal fun preferBackupForStall(reason: String): Boolean = preferStallTransport(
         reason,
         queuedMs = if (reason == "long-rebuffer" && hasRenderedFirstFrame) queuedLiveMs else -1L,
@@ -313,6 +330,13 @@ class VideoPlayerState(
         available = hasReadyStallBackup,
     )
     internal var confirmRelayStandby: suspend (Boolean) -> Boolean = { false }
+    internal val relayPlaylistOverdue: Boolean
+        get() = canResumeLive && !hasRenderedFirstFrame && isBuffering && !isPlaying &&
+            currentRoute?.relayHls == true && metadata.videoWidth <= 0 && metadata.videoHeight <= 0 &&
+            overdueInitialPlaylist(
+                System.currentTimeMillis() - playbackHealthWindow.attemptStartedAtMs,
+                (instance as? Media3VideoPlayer)?.receivedRelayPlaylist,
+            )
     private var standbyJob: Job? = null
     internal var onRelayDrain: (RelayDrainMonitor.Action, Long) -> Unit = { _, _ -> }
 
@@ -453,6 +477,7 @@ class VideoPlayerState(
         prepareWithMode(route, mode, opening, fastHandshakeFallback)
         (instance as? Media3VideoPlayer)?.let {
             it.useLiveReserve = freshTune && Configs.videoPlayerLiveReserve
+            it.bufferBatchedRelay = freshTune && route.relayHls && route.nowNewsRelayId == null
             it.liveGuard = liveGuard
         }
     }
@@ -754,7 +779,25 @@ class VideoPlayerState(
                 // A faulty standby must never cancel the active player's watchdog.
                 false
             }
-            if (!ready || generation != playbackGeneration) return@launch
+            if (generation != playbackGeneration) return@launch
+            if (!ready) {
+                // Failed probes do not prove another feed is healthy. A blank
+                // HD tune may still use the ordinary fallback order once the
+                // normal first-frame deadline passes. Recheck after the wait.
+                if (!startup || !relayPlaylistOverdue || !isAutomaticRegionTune()) return@launch
+                val deadline = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
+                delay((deadline - (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(0L))
+                if (generation != playbackGeneration || degradedReported || hasTerminalRetry) return@launch
+                if (canExpireBlankRelay(
+                        SystemClock.elapsedRealtime() - startedAt, currentRoute?.quality,
+                        relayPlaylistOverdue, queuedLiveMs, isAutomaticRegionTune(), hasLiveFallback(),
+                    )
+                ) {
+                    missedRelayManifestDeadline = true
+                    reportPlaybackDegraded("first-frame-timeout")
+                }
+                return@launch
+            }
             // Only shorten the deadline for a relay with no playlist. Leave an
             // in-flight segment or slow decoder its original startup grace.
             if (startup && (currentRoute?.relayHls != true ||
@@ -812,6 +855,18 @@ class VideoPlayerState(
                 delay(deadline - checkpoint)
             } else delay(deadline)
             if (generation != playbackGeneration || hasRenderedFirstFrame) return@launch
+            // Switching decoders here drops the HLS resume boundary and
+            // can reopen older segments. A new frame may start at any time.
+            if (isBuffering && (instance as? Media3VideoPlayer)?.awaitingLiveSupply == true) {
+                if (deadline < checkpoint) delay(checkpoint - deadline)
+                if (generation != playbackGeneration || hasRenderedFirstFrame ||
+                    !appInForeground || pausedByUser || hasTerminalRetry || degradedReported
+                ) return@launch
+                if ((instance as? Media3VideoPlayer)?.awaitingLiveSupply == true) {
+                    reportPlaybackDegraded("playlist-stuck")
+                    return@launch
+                }
+            }
             IptvPlaybackHealthPolicy.evaluate(
                 playbackHealthWindow,
                 System.currentTimeMillis(),
@@ -884,6 +939,11 @@ class VideoPlayerState(
         // second queued native callback cannot consume another mode or jump to terminal state.
         activePlayerSession += 1
         bufferingHealthJob?.cancel()
+        // The picture already stalled. A replacement decoder must share
+        // the live recovery budget instead of another 30 s cold start.
+        currentFirstFrameTimeoutMs = decoderSwitchTimeoutMs(currentFirstFrameTimeoutMs, interrupted) {
+            liveOffsetTargetMs == null && hasLiveFallback()
+        }
         resetPlaybackHealthWindow()
         degradedReported = false
         hasRenderedFirstFrame = false
@@ -1116,10 +1176,13 @@ class VideoPlayerState(
             updateContinuousHealth()
             if (it) error = null
             if (!it) bufferingHealthJob?.cancel()
+            // READY can clear buffering just before onFirstFrame in the
+            // same callback batch. Only the startup watchdog owns its deadline.
+            if (!hasRenderedFirstFrame) return@onBuffering
             val now = System.currentTimeMillis()
             // Sustained but self-healing stalls used to leave the route ranked as
             // perfectly stable. Remember the pressure without interrupting recovery.
-            if (!it && appInForeground && hasRenderedFirstFrame && !degradedReported &&
+            if (!it && appInForeground && !degradedReported &&
                 IptvPlaybackHealthPolicy.recoveredSlowBuffer(playbackHealthWindow, now)
             ) onPlaybackIssueObservedListeners.forEach { listener -> listener("recovered-rebuffer") }
             playbackHealthWindow = IptvPlaybackHealthPolicy.onBuffering(
@@ -1127,13 +1190,8 @@ class VideoPlayerState(
                 buffering = it,
                 nowMs = now,
             )
-            IptvPlaybackHealthPolicy.evaluate(
-                playbackHealthWindow,
-                now,
-                currentFirstFrameTimeoutMs,
-            )
-                ?.let(::reportHealthDegradation)
-            if (acceptsSourceCallback() && it && hasRenderedFirstFrame && !degradedReported) {
+            IptvPlaybackHealthPolicy.evaluate(playbackHealthWindow, now)?.let(::reportHealthDegradation)
+            if (acceptsSourceCallback() && it && !degradedReported) {
                 scheduleLongRebufferEvaluation()
             }
         }

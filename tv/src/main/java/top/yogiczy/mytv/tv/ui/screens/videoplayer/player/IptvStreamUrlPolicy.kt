@@ -1,6 +1,8 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 
 import java.net.URI
+import top.yogiczy.mytv.core.data.entities.channel.ChannelQuality
+import top.yogiczy.mytv.core.data.entities.channel.ChannelRoute
 
 private const val TVB_AKAMAI_HOST = "prd-vcache.edge-global.akamai.tvb.com"
 private val EXTENSIONLESS_HLS_HOSTS = setOf(
@@ -21,6 +23,17 @@ internal fun isLikelyHlsStreamUrl(url: String): Boolean {
         uri.path == "/hermes-api/iptv/hls"
     ) return true
     return uri.host?.lowercase() in EXTENSIONLESS_HLS_HOSTS
+}
+
+// Picking the feed with the remote does not choose a decoder.
+internal fun ChannelRoute.prefersMedia3ForLive(isLive: Boolean): Boolean {
+    if (!isLive || quality == ChannelQuality.UHD_4K) return false
+    if (isLikelyHlsStreamUrl(url)) return true
+
+    // HTTP FLV uses Media3's progressive extractor, never the HLS playlist path.
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    return (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) &&
+        !uri.host.isNullOrEmpty() && uri.rawPath?.endsWith(".flv", ignoreCase = true) == true
 }
 
 internal fun isTvbHlsSessionUrl(url: String): Boolean =

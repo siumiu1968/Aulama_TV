@@ -1,6 +1,8 @@
 package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveBufferTest {
@@ -37,6 +39,27 @@ class LiveBufferTest {
         buffer.reset()
         assertEquals(0, buffer.reserveMs)
         assertEquals(3_000_000L, buffer.resumeTargetUs(3_000, -1))
+    }
+
+    @Test fun preserveOnlyAnAdvancingLiveRefillNearTheWatchdog() {
+        val refill = LiveRefill()
+        fun sample(elapsedMs: Long, queuedMs: Long, playableMs: Long = queuedMs) =
+            refill.canResume(10_000 + elapsedMs, 10_000, queuedMs * 1_000, playableMs * 1_000)
+        assertFalse(sample(8_999, 3_600))
+        assertFalse(sample(9_000, 3_900))
+        assertFalse(sample(9_400, 4_000, 3_900))
+        assertFalse(sample(10_000, 4_000))
+        assertTrue(sample(11_200, 4_560))
+        assertFalse(sample(11_600, 4_200))
+        assertFalse(sample(12_000, 4_800))
+    }
+
+    @Test fun disallowUsingARefillAcrossStallsOrAfterASeek() {
+        val refill = LiveRefill()
+        assertFalse(refill.canResume(10_000, 0, 4_200_000, 4_200_000))
+        assertFalse(refill.canResume(31_000, 20_000, 4_400_000, 4_400_000))
+        assertFalse(refill.canResume(10_000, -1, 4_600_000, 4_600_000))
+        assertFalse(refill.canResume(11_000, -1, 4_800_000, 4_800_000))
     }
 
     @Test fun lowMemoryCeilingIsIndependentOfRoute() {

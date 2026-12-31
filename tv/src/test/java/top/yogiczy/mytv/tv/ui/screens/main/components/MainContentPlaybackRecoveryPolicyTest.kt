@@ -10,6 +10,26 @@ import org.junit.Test
 import top.yogiczy.mytv.tv.ui.utils.IptvRouteProbeStatus
 
 class MainContentPlaybackRecoveryPolicyTest {
+    @Test fun twoStandbySlotsMustNotBothCheckOneUpstream() {
+        val primary = ChannelRoute("https://example.test/a", ChannelQuality.UHD_4K, "4K 主線")
+        val mirror = primary.copy(url = "https://example.test/b", label = "4K 同上游直連")
+        val hd = ChannelRoute("https://example.test/c", ChannelQuality.FULL_HD)
+        val extra = hd.copy(url = "https://example.test/d")
+        assertEquals(listOf(primary, hd), independentStandbys(sequenceOf(primary, mirror, hd, extra)))
+        assertEquals(listOf(mirror, hd), independentStandbys(sequenceOf(mirror, primary, mirror, hd)))
+        assertEquals(listOf(hd), independentStandbys(sequenceOf(hd, hd)))
+        assertTrue(independentStandbys(emptySequence()).isEmpty())
+    }
+
+    @Test fun aSelectedRegionCanRetryASlowPlanWithinTheExistingLiveDeadline() {
+        assertTrue(shouldRaceLivePlan("hk_relay", false, true) { false })
+        assertFalse(shouldRaceLivePlan("hk_relay", true, true) { true })
+        assertFalse(shouldRaceLivePlan("hk_relay", false, false) { true })
+        assertFalse(shouldRaceLivePlan("direct", false, true) { true })
+        assertFalse(shouldRaceLivePlan("auto", false, true) { false })
+        assertTrue(shouldRaceLivePlan("auto", false, true) { true })
+    }
+
     @Test fun advancingManifestCannotCancelBackupAfterSegmentStarvation() {
         assertFalse(canPollInterruptedFeed("long-rebuffer", terminal = false))
         assertTrue(canPollInterruptedFeed("long-rebuffer", terminal = true))
@@ -65,6 +85,13 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertFalse(bypassStaleFeed("source-error", true, false, true, true, false, missedManifestDeadline = true))
     }
 
+    @Test fun coldSourceErrorUsesAnAlreadyVerifiedIndependentBackupOnlyOnAutomaticLive() {
+        assertTrue(bypassStaleFeed("source-error", true, false, true, false, true))
+        assertFalse(bypassStaleFeed("source-error", true, false, true, true, false))
+        assertFalse(bypassStaleFeed("source-error", false, false, true, true, true))
+        assertFalse(bypassStaleFeed("source-error", true, false, false, true, true))
+    }
+
     @Test fun legacyInputsRequireAProvenRelayAndNeverAcceptEmbeddedCredentials() {
         assertTrue(eligibleRelayInput("https://example.test/a", false))
         assertTrue(eligibleRelayInput("http://example.test/a", true))
@@ -81,6 +108,60 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertFalse(canWarmNeighbours(12_000, true, true, false))
         assertFalse(canWarmNeighbours(12_000, false, false, false))
         assertFalse(canWarmNeighbours(12_000, false, true, true))
+    }
+
+    @Test fun regionalStandbyRequiresAPlayingAutomaticSourceOnTheSelectedRelay() {
+        fun eligible(
+            pref: String = "hk_relay", id: String = pref, auto: Boolean = true, live: Boolean = true,
+            started: Boolean = true, pass: Int = 0,
+        ) = mayCheckRegionalBackup(pref, id, auto, live, started, pass)
+
+        assertTrue(eligible())
+        assertTrue(eligible("sg_relay"))
+        assertFalse(eligible("direct"))
+        assertFalse(eligible("auto"))
+        assertFalse(eligible(id = "jp_relay"))
+        assertFalse(eligible(auto = false))
+        assertFalse(eligible(live = false))
+        assertFalse(eligible(started = false))
+        assertFalse(eligible(pass = 1))
+    }
+
+    @Test fun missingInitialPlaylistMayUseAnIndependentBackupOnlyWithinTheSelectedRegion() {
+        fun eligible(manual: Boolean = false, current: String = "hk_relay", pass: Int = 0) =
+            mayCheckRegionalBackup("hk_relay", current, !manual, true, false, pass, missingPlaylist = true)
+        assertTrue(eligible())
+        assertFalse(eligible(manual = true))
+        assertFalse(eligible(current = "sg_relay"))
+        assertFalse(eligible(pass = 1))
+    }
+
+    @Test fun selectedRelayReusesOnlyTheFreshRecoveryOpening() {
+        for (id in listOf("hk_relay", "jp_relay", "sg_relay")) {
+            assertTrue(canReuseLivePlan(id, retrying = true, verifiedOpening = true))
+            assertFalse(canReuseLivePlan(id, retrying = true, verifiedOpening = false))
+            assertFalse(canReuseLivePlan(id, retrying = false, verifiedOpening = true))
+        }
+        assertFalse(canReuseLivePlan("direct", true, true))
+        assertFalse(canReuseLivePlan("unknown", true, true))
+        assertTrue(canReuseLivePlan("auto", false, false))
+        assertTrue(canReuseLivePlan("auto", true, false))
+    }
+
+    @Test fun onlyAFreshIndependentSourceStillInTheQueueCanTakeOverOnASelectedRelay() {
+        val primary = ChannelRoute("https://example.test/main", ChannelQuality.UHD_4K, "4K 主線")
+        val alias = ChannelRoute("https://example.test/mirror", ChannelQuality.UHD_4K, "同上游直連")
+        val backup = ChannelRoute("https://example.test/other", ChannelQuality.FULL_HD)
+        val routes = listOf(primary, alias, backup)
+        fun choose(url: String?, options: List<Int> = listOf(1, 2)) =
+            regionalBackupIndex(primary, routes, options, url)
+
+        assertEquals(2, choose(backup.url))
+        assertEquals(null, choose(null))
+        assertEquals(null, choose(alias.url))
+        assertEquals(null, choose(primary.url, listOf(0, 1)))
+        assertEquals(null, choose(backup.url, listOf(1)))
+        assertEquals(null, choose(backup.url, listOf(9)))
     }
 
     @Test fun automaticRelayCanRecoverToAnotherSourceAfterFinalTransport() {

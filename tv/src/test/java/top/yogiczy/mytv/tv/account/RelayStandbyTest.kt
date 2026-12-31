@@ -12,6 +12,36 @@ class RelayStandbyTest {
     private fun playlist(start: Long, count: Int) = "#EXTM3U\r\n#EXT-X-MEDIA-SEQUENCE:$start\r\n" +
         (1..count).joinToString("") { "#EXTINF:2.0,\r\nsegment-$it.ts\r\n" }
 
+    @Test fun missingPrimaryPlaylistGivesALongBackupSegmentOneMoreChance() = runBlocking {
+        val request = Request.Builder().url("https://example.test/live").build()
+        suspend fun probe(sequences: List<Long>, recoverDuringWait: Boolean = false): RelayOpening? {
+            var reads = 0
+            var elapsed = 0L
+            val result = RelayStandby.advancingOpening(
+                valid = { !recoverDuringWait || elapsed < 8_000L },
+                remainingMs = { 0L },
+                retryUnchanged = true,
+                wait = { elapsed += it },
+            ) {
+                val seq = sequences[reads++]
+                RelayOpening(Response.Builder().request(request)
+                    .protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(playlist(seq, 4).toResponseBody()).build(),
+                    RelayStandby.Window(seq, 4)) { 0L }
+            }
+            assertEquals(sequences.size, reads)
+            assertEquals(if (reads == 3 || recoverDuringWait) 8_100L else 2_100L, elapsed)
+            return result
+        }
+        val ready = checkNotNull(probe(listOf(40L, 40L, 41L)))
+        ready.take(request)!!.use { assertEquals(playlist(41, 4), it.body!!.string()) }
+        assertNotNull(probe(listOf(40L, 41L)))
+        assertNull(probe(listOf(40L, 40L, 40L)))
+        assertNull(probe(listOf(40L, 40L, 3L)))
+        assertNull(probe(listOf(40L, 3L)))
+        assertNull(probe(listOf(40L, 40L), recoverDuringWait = true))
+    }
+
     @Test fun recoveryOpeningRequiresFreshProgressAndTheSameSession() = runBlocking {
         val request = Request.Builder().url("https://example.test/manifest").build()
         suspend fun check(next: Long, invalidate: Boolean = false, remaining: Long = 2_000L): RelayOpening? {

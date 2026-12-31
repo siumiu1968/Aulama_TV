@@ -11,6 +11,42 @@ import top.yogiczy.mytv.tv.ui.utils.Configs
 import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackMode
 
 class VideoPlayerFallbackPolicyTest {
+    @Test fun aBlankPreferredRelayMayUseNormalRecoveryOnlyAfterTheHdDeadline() {
+        fun eligible(
+            elapsed: Long = 15_000L, quality: ChannelQuality? = ChannelQuality.FULL_HD,
+            missing: Boolean = true, queued: Long = 0L, automatic: Boolean = true, backup: Boolean = true,
+        ) = canExpireBlankRelay(elapsed, quality, missing, queued, automatic, backup)
+        assertTrue(eligible())
+        assertTrue(eligible(elapsed = 21_000L))
+        assertFalse(eligible(elapsed = 14_999L))
+        assertFalse(eligible(quality = ChannelQuality.UHD_4K))
+        assertFalse(eligible(quality = ChannelQuality.UNKNOWN))
+        assertFalse(eligible(quality = null))
+        assertFalse(eligible(missing = false))
+        assertFalse(eligible(queued = 1L))
+        assertFalse(eligible(queued = -1L))
+        assertFalse(eligible(automatic = false))
+        assertFalse(eligible(backup = false))
+    }
+
+    @Test fun aLateManifestCancelsTheSelectedRegionStartupProbe() {
+        assertFalse(overdueInitialPlaylist(11_999L, false))
+        assertTrue(overdueInitialPlaylist(12_000L, false))
+        assertFalse(overdueInitialPlaylist(13_000L, true))
+        assertFalse(overdueInitialPlaylist(13_000L, null))
+    }
+
+    @Test fun aLiveDecoderSwitchAfterLosingPictureDoesNotStartAnotherColdTune() {
+        assertEquals(7_000L, decoderSwitchTimeoutMs(30_000L, interrupted = true) { true })
+        assertEquals(7_000L, decoderSwitchTimeoutMs(15_000L, interrupted = true) { true })
+        assertEquals(5_000L, decoderSwitchTimeoutMs(5_000L, interrupted = true) { true })
+    }
+
+    @Test fun coldDecoderStartsAndTheLastUsableRouteKeepTheirOriginalTimeout() {
+        assertEquals(30_000L, decoderSwitchTimeoutMs(30_000L, interrupted = false) { error("cold tune") })
+        assertEquals(30_000L, decoderSwitchTimeoutMs(30_000L, interrupted = true) { false })
+    }
+
     @Test fun aRecoveredLiveStreamIsNotInterruptedByTheMinuteCheck() {
         val policy = IptvPlaybackHealthPolicy
         var window = policy.onFirstFrame(policy.start(0), 0)

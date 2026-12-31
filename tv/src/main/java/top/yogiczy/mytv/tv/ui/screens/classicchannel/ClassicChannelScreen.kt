@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -60,6 +59,7 @@ import top.yogiczy.mytv.core.data.entities.epg.EpgProgrammeReserveList
 import top.yogiczy.mytv.tv.ui.material.Visible
 import top.yogiczy.mytv.tv.ui.screens.channel.ChannelScreenTopRight
 import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelInfo
+import top.yogiczy.mytv.tv.ui.screens.channel.components.channelInfoWidth
 import top.yogiczy.mytv.tv.ui.screens.classicchannel.components.ClassicChannelGroupItemList
 import top.yogiczy.mytv.tv.ui.screens.classicchannel.components.ClassicChannelItemList
 import top.yogiczy.mytv.tv.ui.screens.classicchannel.components.ClassicEpgItemList
@@ -242,7 +242,7 @@ fun ClassicChannelScreen(
             ChannelInfo(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .fillMaxWidth(if (showChannelLogoProvider()) 0.41f else 0.47f)
+                    .channelInfoWidth(if (showChannelLogoProvider()) 0.41f else 0.47f)
                     .padding(end = 24.dp, bottom = 20.dp)
                     .tvPanel()
                     .padding(horizontal = 18.dp, vertical = 14.dp),

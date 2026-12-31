@@ -3,9 +3,11 @@ package top.yogiczy.mytv.tv.ui.screens.videoplayer.player
 import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import top.yogiczy.mytv.tv.ui.utils.IptvPlaybackHealthPolicy
 import top.yogiczy.mytv.tv.ui.utils.Media3BufferTuning
 
 // The player thread only reads the published reserve. All measurements belong
@@ -51,6 +53,22 @@ internal class LiveBuffer(private val lowRam: Boolean) {
     }
 }
 
+// Player thread only. If a live refill is still advancing just before the
+// watchdog would rebuild the player, preserve at least four seconds of media.
+internal class LiveRefill {
+    private var stallAt = -1L
+    private var queuedUs = 0L
+
+    fun canResume(nowMs: Long, stalledAtMs: Long, bufferedUs: Long, playableUs: Long): Boolean {
+        val growing = stallAt == stalledAtMs && bufferedUs > queuedUs
+        stallAt = stalledAtMs
+        queuedUs = bufferedUs
+        val deadline = IptvPlaybackHealthPolicy.longRebufferTimeoutMs
+        return growing && stalledAtMs >= 0 && playableUs >= 4_000_000L &&
+            nowMs - stalledAtMs in (deadline - 3_000L) until deadline
+    }
+}
+
 @OptIn(UnstableApi::class)
 internal class LiveLoadControl(
     private val tuning: Media3BufferTuning,
@@ -75,14 +93,22 @@ internal class LiveLoadControl(
         }
     }
 
+    private val refill = LiveRefill()
     private var recoveryStartMs = -1L
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
         val ready = super.shouldStartPlayback(parameters)
-        if (!ready || !parameters.rebuffering || buffer.reserveMs == 0) {
+        if (!parameters.rebuffering || !parameters.playWhenReady || buffer.reserveMs == 0) {
             recoveryStartMs = -1L
             return ready
         }
         val now = SystemClock.elapsedRealtime()
+        if (!ready) {
+            recoveryStartMs = -1L
+            return refill.canResume(
+                now, parameters.lastRebufferRealtimeMs, parameters.bufferedDurationUs,
+                Util.getPlayoutDurationForMediaDuration(parameters.bufferedDurationUs, parameters.playbackSpeed),
+            )
+        }
         if (recoveryStartMs < 0) recoveryStartMs = now
         // Never wait indefinitely for an unpublished segment near the live edge.
         val resume = now - recoveryStartMs >= 1_000 ||

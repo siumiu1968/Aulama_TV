@@ -1,11 +1,28 @@
 package top.yogiczy.mytv.tv.account
 
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 
 class AulamaAccountResponseParserTest {
+    @Test
+    fun backupPlanUsesAnIndependentConnectionWithTheOriginalTrustPolicy() {
+        val primary = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+            .addInterceptor { chain -> chain.proceed(chain.request()) }.build()
+        val backup = StrictAulamaHttpClient.forBackupPlan(primary)
+        assertNotSame(primary.connectionPool, backup.connectionPool)
+        assertSame(primary.dns, backup.dns)
+        assertSame(primary.sslSocketFactory, backup.sslSocketFactory)
+        assertSame(primary.hostnameVerifier, backup.hostnameVerifier)
+        assertEquals(primary.interceptors, backup.interceptors)
+        assertEquals(primary.followRedirects, backup.followRedirects)
+        assertEquals(primary.followSslRedirects, backup.followSslRedirects)
+    }
+
     private fun profile(fields: String): AulamaAccountProfile =
         (AulamaAccountResponseParser.parseProfile(
             200, """{"uid":"unit",$fields}""",

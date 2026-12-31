@@ -4,6 +4,7 @@ import com.google.gson.JsonObject
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -51,12 +52,17 @@ internal interface AulamaAccountGateway {
         url: String,
         referrer: String?,
         userAgent: String?,
+        alternateConnection: Boolean = false,
     ): List<AulamaPlanCandidate>
 }
 
 internal class AulamaAccountApi(
     private val client: OkHttpClient = StrictAulamaHttpClient.create(),
 ) : AulamaAccountGateway {
+    // HTTP/2 can put two attempts on the same stalled socket. Only the
+    // backup plan GET needs an independent pool, with the same TLS and host rules.
+    private val backupPlanClient by lazy { StrictAulamaHttpClient.forBackupPlan(client) }
+
     override suspend fun startDevicePairing(
         deviceName: String,
         appVersion: String,
@@ -188,6 +194,7 @@ internal class AulamaAccountApi(
         url: String,
         referrer: String?,
         userAgent: String?,
+        alternateConnection: Boolean,
     ): List<AulamaPlanCandidate> {
         val commonUrl = AULAMA_ACCOUNT_ORIGIN.toHttpUrl().newBuilder()
             .addPathSegments("hermes-auth/iptv/relay/plan")
@@ -204,7 +211,8 @@ internal class AulamaAccountApi(
                 .header("Authorization", "Bearer $accessToken")
                 .header("Accept", JSON_MEDIA_TYPE.toString())
                 .get()
-                .build()
+                .build(),
+            http = if (alternateConnection) backupPlanClient else client,
         )
         if (response.statusCode == 401) {
             throw AulamaAccountApiException.Unauthorized()
@@ -273,9 +281,10 @@ internal class AulamaAccountApi(
     private suspend fun execute(
         request: Request,
         maxResponseBytes: Long = MAX_RESPONSE_BYTES,
+        http: OkHttpClient = client,
     ): HttpResponse =
         suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = http.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, exception: IOException) {
@@ -364,6 +373,9 @@ internal object StrictAulamaHttpClient {
                 chain.proceed(chain.request())
             }
             .build()
+
+    fun forBackupPlan(primary: OkHttpClient): OkHttpClient =
+        primary.newBuilder().connectionPool(ConnectionPool(1, 30, TimeUnit.SECONDS)).build()
 
     fun relayBuilder(): OkHttpClient.Builder =
         transport.newBuilder()

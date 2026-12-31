@@ -95,6 +95,87 @@ class NowNewsPlaylistTest {
         assertEquals(2, calls)
     }
 
+    @Test fun rotatingPlaylistsRetainOnlyPreviouslyGrantedPlaybackEntryForRecovery() {
+        val auth = AulamaPlaybackAuthorization
+        val base = "https://aulama.org/hermes-api/iptv/hls?window="
+        fun grant(index: Int) = AulamaPlanCandidate(
+            "jp_relay", "JP", "$base$index", AulamaCandidateAuthorization.BEARER,
+            AulamaPlaybackTransport.RELAY,
+        )
+        val original = grant(0)
+        auth.clear()
+        try {
+            auth.bind(original, "fixture")
+            auth.keepForPlayback(AulamaPlaybackPolicy.candidates(NOW_NEWS_ENTRY, true, listOf(original)))
+            val session = checkNotNull(auth.sessionFor(original.url))
+            var window = 0
+            val playlist = NowNewsPlaylist(original.url, original.id, { window * 10_000L }) {
+                val active = grant(window)
+                auth.bind(active, "fixture")
+                candidate(active.url).copy(id = active.id)
+            }
+            repeat(48) {
+                window++
+                val refreshed = playlist.refresh(request(original.url))
+                assertEquals("Bearer fixture", refreshed.header("Authorization"))
+            }
+            // Media3 rebuilds its segment data source from the original route after a stall.
+            assertSame(session, auth.sessionFor(original.url))
+            assertNull(auth.sessionFor(grant(1).url))
+            auth.clearForUrl(original.url)
+            window++
+            playlist.refresh(request(original.url))
+            assertNull(auth.sessionFor(original.url))
+            auth.clear()
+            assertTrue(session.headers().isEmpty())
+        } finally {
+            auth.clear()
+        }
+    }
+
+    @Test fun rotatingSignedRegionDoesNotEvictTheUntriedBearerBackup() {
+        val auth = AulamaPlaybackAuthorization
+        val standby = AulamaPlanCandidate(
+            "jp_relay", "JP", "https://aulama.org/hermes-api/iptv/hls?entry=1",
+            AulamaCandidateAuthorization.BEARER, AulamaPlaybackTransport.RELAY,
+        )
+        val signed = AulamaPlanCandidate(
+            "sg_relay", "SG", relay,
+            AulamaCandidateAuthorization.NONE, AulamaPlaybackTransport.RELAY,
+        )
+        val plan = AulamaPlaybackPolicy.candidates(NOW_NEWS_ENTRY, true, listOf(signed, standby))
+        auth.clear()
+        try {
+            auth.bind(standby, "before")
+            auth.keepForPlayback(plan)
+            val originalSession = checkNotNull(auth.sessionFor(standby.url))
+            var window = 0
+            val playlist = NowNewsPlaylist(relay, signed.id, { window * 10_000L }) {
+                val token = if (window < 60) "before" else "after"
+                if (window == 60) auth.renew("before", "after")
+                auth.bind(standby.copy(url = standby.url + "&window=$window"), token)
+                candidate("$relay%2F$window").copy(id = signed.id)
+            }
+            repeat(80) {
+                window++
+                assertNull(playlist.refresh(request(relay)).header("Authorization"))
+            }
+            assertSame(originalSession, auth.sessionFor(standby.url))
+            assertEquals("Bearer after", auth.headersFor(standby.url)["Authorization"])
+            assertNull(auth.sessionFor(standby.url + "&window=1"))
+            auth.keepForPlayback(emptyList())
+            repeat(32) { auth.bind(standby.copy(url = standby.url + "&other=$it"), "after") }
+            assertNull(auth.sessionFor(standby.url))
+            auth.keepForPlayback(plan)
+            assertNull(auth.sessionFor(standby.url))
+            auth.bind(standby, "new-account")
+            assertTrue(originalSession.headers().isEmpty())
+            assertNotSame(originalSession, auth.sessionFor(standby.url))
+        } finally {
+            auth.clear()
+        }
+    }
+
     @Test fun invalidPlanCannotSendPlaybackCredentialsElsewhere() {
         for (result in listOf(null, candidate("https://other.example/iptv/proxy"),
             candidate(relay).copy(id = "sg_relay"), candidate(relay).copy(transport = AulamaPlaybackTransport.DIRECT))) {

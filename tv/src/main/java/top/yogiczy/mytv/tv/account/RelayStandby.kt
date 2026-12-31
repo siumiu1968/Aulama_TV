@@ -178,6 +178,7 @@ internal object RelayStandby {
     internal suspend fun advancingOpening(
         valid: () -> Boolean,
         remainingMs: () -> Long,
+        retryUnchanged: Boolean = false,
         wait: suspend (Long) -> Unit = { delay(it) },
         read: suspend () -> RelayOpening?,
     ): RelayOpening? {
@@ -189,7 +190,14 @@ internal object RelayStandby {
         wait(maxOf(2_100L, remainingMs() - 800L))
         if (!valid()) return null
         val second = read() ?: return null
-        return second.takeIf { valid() && it.window?.advancedFrom(first) == true }
+        if (!valid()) return null
+        if (second.window?.advancedFrom(first) == true) return second
+        // Two reads 2.1 s apart often hit the same 8 s segment. Only a
+        // missing primary playlist warrants a third read, never a rewind.
+        if (!retryUnchanged || second.window != first) return null
+        wait(6_000L)
+        if (!valid()) return null
+        return read()?.takeIf { valid() && it.window?.advancedFrom(first) == true }
     }
 
     private suspend fun <T> fetch(

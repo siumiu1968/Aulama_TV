@@ -62,25 +62,82 @@ import top.yogiczy.mytv.tv.account.StrictAulamaHttpClient
 import top.yogiczy.mytv.tv.account.AulamaPlaybackAuthorization
 import top.yogiczy.mytv.tv.account.needsNowNewsRefresh
 import top.yogiczy.mytv.tv.account.NowNewsPlaylist
-import top.yogiczy.mytv.tv.account.aulamaRequestHeaders
 import java.util.concurrent.TimeUnit
+import java.security.cert.CertificateException
+import java.security.cert.CertPathValidatorException
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 internal fun startupHandshakeFailed(error: Throwable, rendered: Boolean): Boolean =
     !rendered && generateSequence(error) { it.cause }.take(10).any { it is SSLHandshakeException }
 
-// Let one transient handshake close recover before returning to route selection.
-internal fun startupHandshakeDelayMs(error: Throwable, count: Int, rendered: Boolean): Long? {
-    if (!startupHandshakeFailed(error, rendered)) return null
+// Repeating a request or changing decoders cannot make an invalid certificate valid.
+internal fun startupCertificateRejected(error: Throwable, rendered: Boolean): Boolean =
+    !rendered && generateSequence(error) { it.cause }.take(10).any {
+        it is CertificateException || it is CertPathValidatorException || it is SSLPeerUnverifiedException
+    }
+
+internal fun startupHandshakeDelayMs(
+    error: Throwable, count: Int, rendered: Boolean, relay: Boolean = false,
+): Long? {
+    if (!rendered && error is AwaitLiveAdvance) return 1_050L
+    if (startupCertificateRejected(error, rendered)) return C.TIME_UNSET
+    // A transient relay failure still follows Media3's normal retry schedule.
+    if (relay || !startupHandshakeFailed(error, rendered)) return null
     return if (count == 1) 200L else C.TIME_UNSET
 }
 
+// A missing fragment at the recovery point should not consume three seconds
+// of backoff while a newer one is available. Leave manifest and server retries alone.
 @OptIn(UnstableApi::class)
-private class StartupHandshakePolicy : DefaultLoadErrorHandlingPolicy() {
+internal fun expiredReserveRetryMs(sequence: Long?, type: Int, status: Int?, count: Int): Long? {
+    if (sequence == null || sequence < 0 || type != C.DATA_TYPE_MEDIA) return null
+    return when (status) {
+        404 -> if (count == 1) 250L else C.TIME_UNSET
+        410 -> C.TIME_UNSET
+        else -> null
+    }
+}
+
+// The reserve and the normal live position may both have expired. Once
+// the single forward seek is exhausted, watch for a new edge instead of
+// leaving a live session on a terminal HTTP error.
+internal class ExpiredLiveRecovery {
+    @Volatile var sequence: Long? = null
+        private set
+    private var tryingDefault = false
+
+    fun reset(reserve: Long? = null) {
+        sequence = reserve
+        tryingDefault = false
+    }
+
+    enum class Action { NORMAL, ADVANCE, WATCH }
+
+    fun onError(active: Boolean, status: Int?, canAdvance: Boolean): Action {
+        val reserved = sequence != null
+        val recovering = reserved || tryingDefault
+        reset()
+        if (!active || !recovering || (status != 404 && status != 410)) return Action.NORMAL
+        if (reserved && canAdvance) {
+            tryingDefault = true
+            return Action.ADVANCE
+        }
+        return Action.WATCH
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class StartupHandshakePolicy(private val relay: Boolean) : DefaultLoadErrorHandlingPolicy() {
     @Volatile var rendered = false
+    val recovery = ExpiredLiveRecovery()
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        startupHandshakeDelayMs(loadErrorInfo.exception, loadErrorInfo.errorCount, rendered)
+        expiredReserveRetryMs(
+            recovery.sequence, loadErrorInfo.mediaLoadData.dataType,
+            (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode,
+            loadErrorInfo.errorCount,
+        ) ?: startupHandshakeDelayMs(loadErrorInfo.exception, loadErrorInfo.errorCount, rendered, relay)
             ?: super.getRetryDelayMsFor(loadErrorInfo)
 }
 
@@ -89,15 +146,18 @@ private class StartupHandshakePolicy : DefaultLoadErrorHandlingPolicy() {
 internal class VideoOutputWatch {
     private var emptyIntervals = 0
     private var stoppedIntervals = 0
+    private var badSamples = 0
 
     fun reset() {
         emptyIntervals = 0
         stoppedIntervals = 0
+        badSamples = 0
     }
 
     fun stalled(rendered: Int, progressMs: Long, visible: Boolean): Boolean {
         if (!visible || rendered != 0) {
-            reset()
+            emptyIntervals = 0
+            stoppedIntervals = 0
             return false
         }
         // READY + playing can also hang with both the clock and output frozen.
@@ -106,7 +166,33 @@ internal class VideoOutputWatch {
         stoppedIntervals = if (progressMs == 0L) stoppedIntervals + 1 else 0
         return emptyIntervals >= 2 || stoppedIntervals >= 2
     }
+
+    fun degradation(
+        rendered: Int, dropped: Int, progressMs: Long, visible: Boolean, queuedMs: Long,
+        warmingUp: Boolean = false,
+    ): String? {
+        if (!visible) {
+            reset()
+            return null
+        }
+        if (stalled(rendered, progressMs, true)) return "video-output-stalled"
+        if (warmingUp) return null
+        val frames = rendered + dropped
+        val highDropRate = frames >= 20 && dropped >= frames * 0.18f
+        val slow = rendered < 8 && progressMs in 0L until 1_500L
+        badSamples = if (highDropRate || slow) badSamples + 1 else 0
+        // A decoder can drop a burst while catching up. If pictures and audio
+        // are advancing with media in reserve, confirm for one more interval.
+        val advancing = rendered >= 8 && progressMs in 1_500L..5_000L && queuedMs >= 4_000L
+        if (badSamples < (if (advancing) 3 else 2)) return null
+        return if (highDropRate) "dropped-frames" else "slow-rendering"
+    }
 }
+
+// HLS currentPosition is relative to a sliding window. Compare the same
+// single-period clock even after a batch of segments leaves the window.
+internal fun outputPositionMs(positionMs: Long, windowOffsetMs: Long): Long =
+    if (windowOffsetMs == C.TIME_UNSET) positionMs else positionMs + windowOffsetMs
 
 // The relay cuts 2 s segments but publishes them in batches, sometimes ~12 s apart.
 // Start behind the edge of the existing window. Do not wait for a full window to fill.
@@ -118,7 +204,7 @@ internal fun liveTargetForPlayback(
     // Now's proxy preserves the original 10 s segments. A missed refresh can
     // leave a 20 s gap. Start three published segments back, without waiting.
     nowNewsProxy -> 30_000L
-    else -> 14_000L
+    else -> STANDARD_RELAY_OFFSET_MS
 }
 
 internal fun liveOffsetSeekPositionMs(
@@ -140,13 +226,24 @@ internal fun updatedLiveOffsetAdjustmentAttempts(
 // AudioTrack may report the same short interruption for several consecutive writes.
 // Count distinct episodes, while allowing sustained starvation to trigger recovery.
 internal class AudioUnderrunWindow {
-    private val samples = ArrayDeque<Long>()
+    private data class Sample(val timeMs: Long, val rendered: Int?)
+    private val samples = ArrayDeque<Sample>()
     fun clear() = samples.clear()
-    fun record(nowMs: Long): Int {
-        while (samples.isNotEmpty() && nowMs - samples.first() > 15_000L) samples.removeFirst()
-        if (samples.isNotEmpty() && nowMs - samples.last() < 1_000L) return 0
-        samples.addLast(nowMs)
+    fun record(nowMs: Long, rendered: Int? = null): Int {
+        while (samples.isNotEmpty() && nowMs - samples.first().timeMs > 15_000L) samples.removeFirst()
+        if (samples.isNotEmpty() && nowMs - samples.last().timeMs < 1_000L) return 0
+        samples.addLast(Sample(nowMs, rendered))
         return samples.size
+    }
+
+    fun shouldRecover(queuedMs: Long): Boolean {
+        if (samples.size < 3) return false
+        // A short AudioTrack scheduling burst can occur with many playable
+        // segments still queued. Only give it extra time while video advances.
+        if (samples.size >= 5 || queuedMs < 4_000L) return true
+        val previous = samples[samples.lastIndex - 1].rendered ?: return true
+        val current = samples.last().rendered ?: return true
+        return current <= previous
     }
 }
 
@@ -158,6 +255,10 @@ internal class LiveVideoStart {
         private set
     private var expiredSamples = 0
     private var recoveredWindow = false
+
+    // A guarded opening can have just one new segment. Its first image
+    // proves decoding works, even before the buffer can start the clock.
+    fun awaitingLiveSupply(resumeAfter: LiveEdge?) = picture && !started && resumeAfter != null
 
     // A sliding live playlist can evict the stalled position before ExoPlayer
     // reports BEHIND_LIVE_WINDOW. Ignore a single playlist timestamp correction
@@ -268,12 +369,14 @@ class Media3VideoPlayer(
     internal var opening: okhttp3.Interceptor? = null
     internal var fastHandshakeFallback = false
     internal var useLiveReserve = false
+    internal var bufferBatchedRelay = false
     internal var liveGuard: LivePlaylistGuard? = null
     private var liveParser: LivePlaylistParser? = null
-    internal fun markFailedWindow() { if (startedLive) liveParser?.markFailed() }
+    internal val awaitingLiveSupply get() = liveStart.awaitingLiveSupply(liveParser?.opening?.resumeAfter)
+    internal fun markFailedWindow() { if (startedLive || awaitingLiveSupply) liveParser?.markFailed() }
     internal fun stalledPlaylist(durationMs: Long) = startedLive && liveParser?.unchangedFor(durationMs) == true
     private var reserveSource: ReservedLiveSource? = null
-    private val startupPolicy = StartupHandshakePolicy()
+    private var startupPolicy = StartupHandshakePolicy(relay = false)
     private val relayHttpClient by lazy {
         playbackClient(StrictAulamaHttpClient.relayBuilder().apply { opening?.let { addInterceptor(it) } })
     }
@@ -294,7 +397,7 @@ class Media3VideoPlayer(
         val queue = prefetch ?: return
         val list = (videoPlayer.currentManifest as? HlsManifest)?.mediaPlaylist
         if (liveBuffer.reserveMs == 0 || !adaptiveLive() || list == null || list.hasEndTag ||
-            list.segments.size !in 2..120 || videoPlayer.totalBufferedDuration > 12_000
+            list.segments.size !in 2..120
         ) {
             queue.update(emptyList())
             return
@@ -310,7 +413,7 @@ class Media3VideoPlayer(
             val url = base.resolve(item.url) ?: return@mapIndexedNotNull null
             LiveSegmentPrefetch.Segment(list.mediaSequence + index, url)
         }
-        queue.update(segments)
+        queue.update(segments, allowNext = videoPlayer.totalBufferedDuration <= 12_000)
     }
 
     private fun adaptiveLive() = liveStart.started && liveOffsetTargetMs == null &&
@@ -338,14 +441,21 @@ class Media3VideoPlayer(
             .apply { playWhenReady = false }
     }
     private fun dataSourceFactory(route: ChannelRoute): DefaultDataSource.Factory {
-        val requestHeaders = route.aulamaRequestHeaders()
-        val isRelay = route.relayHls || AulamaPlaybackAuthorization.headersFor(route.url).isNotEmpty() || route.url.toHttpUrlOrNull()?.let {
+        val session = AulamaPlaybackAuthorization.sessionFor(route.url)
+        val requestHeaders = route.requestHeaders + session?.headers().orEmpty()
+        val isRelay = route.relayHls || session != null || route.url.toHttpUrlOrNull()?.let {
             it.isHttps && it.host == "aulama.org" && it.port == 443 &&
                 it.encodedPath == "/hermes-api/iptv/hls"
         } == true
         val base = if (isRelay) relayHttpClient else mediaHttpClient
-        val transport = if (route.needsNowNewsRefresh) {
-            base.newBuilder().addInterceptor(NowNewsPlaylist(route.url, route.nowNewsRelayId)).build()
+        val transport = if (route.needsNowNewsRefresh || session != null) {
+            base.newBuilder().apply {
+                if (route.needsNowNewsRefresh) addInterceptor(NowNewsPlaylist(route.url, route.nowNewsRelayId))
+                // Also covers media requests and prefetches made from an older playlist.
+                if (session != null) addNetworkInterceptor { chain ->
+                    chain.proceed(session.forRequest(chain.request()))
+                }
+            }.build()
         } else base
         prefetch?.update(emptyList())
         val unmetered = runCatching {
@@ -372,6 +482,7 @@ class Media3VideoPlayer(
         )
     private var updatePositionJob: Job? = null
     private var playbackHealthJob: Job? = null
+    private var playbackHealthEpoch = 0L
     private var playbackHealthReported = false
     private val recentAudioUnderruns = AudioUnderrunWindow()
     private var recoverableErrorRetries = 0
@@ -435,7 +546,7 @@ class Media3VideoPlayer(
                         factory.setPlaylistParserFactory(parser)
                     }
                 }
-                if (fastHandshakeFallback && !route.relayHls) {
+                if (fastHandshakeFallback || route.relayHls) {
                     factory.setLoadErrorHandlingPolicy(startupPolicy)
                 }
                 if (route.relayHls) {
@@ -446,9 +557,10 @@ class Media3VideoPlayer(
                     }
                 }
                 val hls = factory.createMediaSource(mediaItem)
-                val resumeAfter = liveGuard?.resumeAfter
-                if ((useLiveReserve || resumeAfter != null) && liveOffsetTargetMs == null) {
-                    ReservedLiveSource(hls, lowRam, resumeAfter).also { reserveSource = it }
+                val recovery = liveParser?.opening?.takeIf { liveGuard?.recovering == true }
+                if ((useLiveReserve || bufferBatchedRelay || recovery != null) && liveOffsetTargetMs == null) {
+                    ReservedLiveSource(hls, lowRam, recovery, batchOnly = !useLiveReserve)
+                        .also { reserveSource = it }
                 } else hls
             }
 
@@ -496,13 +608,39 @@ class Media3VideoPlayer(
         )
     }
 
+    // The normal live default may leave just three segments after a batched
+    // update. Start inside the newly published window without waiting for more.
+    private fun seekPastExpiredWindow() {
+        val route = currentRoute
+        val timeline = videoPlayer.currentTimeline
+        val window = if (timeline.windowCount == 1) timeline.getWindow(0, Timeline.Window()) else null
+        val list = (window?.manifest as? HlsManifest)?.mediaPlaylist
+        val targetUs = if (route?.relayHls == true && route.nowNewsRelayId == null &&
+            adaptiveLive() && window?.isDynamic == true && window.isSeekable &&
+            list != null && !list.hasEndTag && list.startOffsetUs == C.TIME_UNSET &&
+            list.trailingParts.isEmpty() && list.segments.size in 16..120 &&
+            list.segments.none { it.hasGapTag || it.relativeDiscontinuitySequence != 0 || it.parts.isNotEmpty() }
+        ) {
+            expiredWindowStartUs(
+                videoPlayer.currentPosition, videoPlayer.totalBufferedDuration,
+                list.durationUs, window.defaultPositionUs, list.segments.map { it.relativeStartTimeUs },
+                lowRam, liveParser?.opening?.resumeAfter, list.mediaSequence,
+                list.startTimeUs.takeIf { list.hasProgramDateTime },
+            )
+        } else null
+        startupPolicy.recovery.reset(list?.mediaSequence?.takeIf {
+            targetUs != null && list.segments.size == 16
+        })
+        if (targetUs != null) videoPlayer.seekTo(targetUs / 1_000L) else videoPlayer.seekToDefaultPosition()
+    }
+
     private var liveStart = LiveVideoStart()
     private var startedLive = false
 
     private fun prepareInternal(route: ChannelRoute, contentType: Int? = null) {
         liveBuffer.reset()
         liveStart = LiveVideoStart()
-        startupPolicy.rendered = false
+        startupPolicy = StartupHandshakePolicy(relay = route.relayHls)
         startedLive = false
         playbackHealthJob?.cancel()
         playbackHealthReported = false
@@ -563,6 +701,7 @@ class Media3VideoPlayer(
                 retryAtNormalOffset(reserveSource?.extended == true, liveStart.started, status)
             ) {
                 useLiveReserve = false
+                bufferBatchedRelay = false
                 opening = null
                 log.d("TVTune expired reserve, retrying current source at normal offset")
                 prepareInternal(route, C.CONTENT_TYPE_HLS)
@@ -571,12 +710,44 @@ class Media3VideoPlayer(
 
             // No video reached the decoder. Avoid another full engine timeout on the
             // same failed handshake when another source or transport is available.
-            if (fastHandshakeFallback && startupHandshakeFailed(ex, liveStart.started)) {
+            if ((fastHandshakeFallback && startupHandshakeFailed(ex, liveStart.started)) ||
+                ((fastHandshakeFallback || route?.relayHls == true) && startupCertificateRejected(ex, liveStart.started))
+            ) {
                 triggerError(PlaybackException(ex.errorCodeName, ex.errorCode, transportFailure = true))
                 return
             }
 
             val activeLive = startedLive && canStartPlayback && videoPlayer.playWhenReady
+            val recovery = startupPolicy.recovery
+            val pending = recovery.sequence
+            val eligible = activeLive && liveGuard != null && adaptiveLive()
+            val canAdvance = if (pending != null && eligible && videoPlayer.currentTimeline.windowCount == 1) {
+                val window = videoPlayer.currentTimeline.getWindow(0, Timeline.Window())
+                val list = (window.manifest as? HlsManifest)?.mediaPlaylist
+                window.isDynamic && window.isSeekable && list != null && !list.hasEndTag &&
+                    canAdvancePastMissingReserve(
+                        pending, status, list.mediaSequence, videoPlayer.currentPosition,
+                        window.defaultPositionMs, window.durationMs,
+                    )
+            } else false
+            when (recovery.onError(eligible, status, canAdvance)) {
+                ExpiredLiveRecovery.Action.ADVANCE -> {
+                    videoPlayer.seekToDefaultPosition()
+                    videoPlayer.prepare()
+                    return
+                }
+                ExpiredLiveRecovery.Action.WATCH -> {
+                    triggerPlaybackDegraded("playlist-stuck")
+                    return
+                }
+                ExpiredLiveRecovery.Action.NORMAL -> Unit
+            }
+            if (awaitingLiveSupply && (ex.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                    ex.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
+            ) {
+                triggerPlaybackDegraded("playlist-stuck")
+                return
+            }
             if (liveStart.switchStuckPlaylist(
                     live = activeLive,
                     stuck = causes.any { it is HlsPlaylistTracker.PlaylistStuckException },
@@ -603,7 +774,11 @@ class Media3VideoPlayer(
                             }
                         }
                         recoverableErrorRetries += 1
-                        videoPlayer.seekToDefaultPosition()
+                        if (activeLive && ex.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                            seekPastExpiredWindow()
+                        } else {
+                            videoPlayer.seekToDefaultPosition()
+                        }
                         videoPlayer.prepare()
                     } else {
                         triggerError(PlaybackException(ex.errorCodeName, ex.errorCode))
@@ -658,6 +833,7 @@ class Media3VideoPlayer(
                 if (adaptiveLive()) liveBuffer.rebuffer()
                 triggerBuffering(true)
             } else if (playbackState == Player.STATE_READY) {
+                startupPolicy.recovery.reset()
                 triggerReady()
                 if (liveOffsetTargetMs != null) {
                     applyLiveOffsetTarget()
@@ -675,7 +851,7 @@ class Media3VideoPlayer(
                                 stalledLive, videoPlayer.currentPosition, videoPlayer.totalBufferedDuration,
                             )
                         ) {
-                            videoPlayer.seekToDefaultPosition()
+                            seekPastExpiredWindow()
                         }
                         val livePosition =
                             System.currentTimeMillis() - videoPlayer.currentLiveOffset
@@ -697,6 +873,7 @@ class Media3VideoPlayer(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            playbackHealthEpoch++
             triggerIsPlayingChanged(isPlaying)
             checkStart(rendered = false)
         }
@@ -707,6 +884,7 @@ class Media3VideoPlayer(
             reason: Int,
         ) {
             liveBuffer.reset()
+            playbackHealthEpoch++
             prefetch?.update(emptyList())
             onSupplyDiscontinuity()
         }
@@ -738,60 +916,61 @@ class Media3VideoPlayer(
         playbackHealthReported = false
         recentAudioUnderruns.clear()
         playbackHealthJob = coroutineScope.launch {
-            delay(5_000L)
-            var counters = videoPlayer.videoDecoderCounters ?: return@launch
-            counters.ensureUpdated()
-            var previousRendered = counters.renderedOutputBufferCount
-            var previousDropped = counters.droppedBufferCount
-            var previousPosition = videoPlayer.currentPosition
-            var badSamples = 0
+            val window = Timeline.Window()
+            fun outputClockMs(): Long {
+                val timeline = videoPlayer.currentTimeline
+                val index = videoPlayer.currentMediaItemIndex
+                val position = videoPlayer.currentPosition
+                if (!startedLive || index !in 0 until timeline.windowCount) return position
+                timeline.getWindow(index, window)
+                if (window.firstPeriodIndex != window.lastPeriodIndex) return position
+                return outputPositionMs(position, window.positionInFirstPeriodMs)
+            }
+
+            delay(2_000L)
+            var counters = videoPlayer.videoDecoderCounters
+            counters?.ensureUpdated()
+            var previousRendered = counters?.renderedOutputBufferCount ?: 0
+            var previousDropped = counters?.droppedBufferCount ?: 0
+            var previousPosition = outputClockMs()
+            var epoch = playbackHealthEpoch
+            var warmingUp = true
             val output = VideoOutputWatch()
 
             while (!playbackHealthReported) {
                 delay(3_000L)
                 val active = videoPlayer.videoDecoderCounters
-                if (!videoPlayer.isPlaying || videoPlayer.playbackState != Player.STATE_READY ||
-                    active !== counters
+                active?.ensureUpdated()
+                val position = outputClockMs()
+                val rendered = active?.renderedOutputBufferCount ?: 0
+                val dropped = active?.droppedBufferCount ?: 0
+                if (active == null || active !== counters || epoch != playbackHealthEpoch ||
+                    !videoPlayer.isPlaying || videoPlayer.playbackState != Player.STATE_READY ||
+                    rendered < previousRendered || dropped < previousDropped
                 ) {
-                    badSamples = 0
+                    // Also discard intervals that contained a brief seek or
+                    // rebuffer even if we were already playing at both ends.
                     output.reset()
-                    if (active != null) {
-                        counters = active
-                        counters.ensureUpdated()
-                        previousRendered = counters.renderedOutputBufferCount
-                        previousDropped = counters.droppedBufferCount
-                        previousPosition = videoPlayer.currentPosition
-                    }
-                    continue
-                }
-                counters.ensureUpdated()
-                val renderedDelta = (counters.renderedOutputBufferCount - previousRendered).coerceAtLeast(0)
-                val droppedDelta = (counters.droppedBufferCount - previousDropped).coerceAtLeast(0)
-                val frameDelta = renderedDelta + droppedDelta
-                val droppedRatio = if (frameDelta > 0) droppedDelta.toFloat() / frameDelta else 0f
-                val progressDelta = (videoPlayer.currentPosition - previousPosition).coerceAtLeast(0L)
-                val visible = renderedDelta == 0 && videoPlayer.videoFormat != null &&
-                    (currentSurfaceView?.let { it.isShown && it.holder.surface?.isValid == true } == true ||
-                        currentTextureView?.let { it.isShown && it.isAvailable } == true)
-                if (output.stalled(renderedDelta, progressDelta, visible)) {
-                    playbackHealthReported = true
-                    triggerPlaybackDegraded("video-output-stalled")
-                    return@launch
-                }
-                val unhealthy = (frameDelta >= 20 && droppedRatio >= 0.18f) ||
-                    (renderedDelta < 8 && progressDelta < 1_500L)
-
-                badSamples = if (unhealthy) badSamples + 1 else 0
-                previousRendered = counters.renderedOutputBufferCount
-                previousDropped = counters.droppedBufferCount
-                previousPosition = videoPlayer.currentPosition
-
-                if (badSamples >= 2) {
-                    playbackHealthReported = true
-                    triggerPlaybackDegraded(
-                        if (droppedRatio >= 0.18f) "dropped-frames" else "slow-rendering"
+                } else {
+                    val visible = videoPlayer.videoFormat != null &&
+                        (currentSurfaceView?.let { it.isShown && it.holder.surface?.isValid == true } == true ||
+                            currentTextureView?.let { it.isShown && it.isAvailable } == true)
+                    val reason = output.degradation(
+                        rendered - previousRendered, dropped - previousDropped, position - previousPosition,
+                        visible, videoPlayer.totalBufferedDuration, warmingUp,
                     )
+                    if (reason != null) {
+                        playbackHealthReported = true
+                        triggerPlaybackDegraded(reason)
+                        return@launch
+                    }
                 }
+                warmingUp = false
+                counters = active
+                epoch = playbackHealthEpoch
+                previousRendered = rendered
+                previousDropped = dropped
+                previousPosition = position
             }
         }
     }
@@ -889,14 +1068,18 @@ class Media3VideoPlayer(
                 !videoPlayer.isPlaying ||
                 videoPlayer.playbackState != Player.STATE_READY
             ) return
-            val count = recentAudioUnderruns.record(eventTime.realtimeMs)
+            val rendered = if (startedLive) videoPlayer.videoDecoderCounters?.run {
+                ensureUpdated()
+                renderedOutputBufferCount
+            } else null
+            val count = recentAudioUnderruns.record(eventTime.realtimeMs, rendered)
             if (count == 0) return
             log.w(
                 "Audio underrun: bufferSize=$bufferSize, bufferSizeMs=$bufferSizeMs, " +
                     "elapsedSinceLastFeedMs=$elapsedSinceLastFeedMs, " +
                     "samples=$count",
             )
-            if (count >= AUDIO_UNDERRUN_LIMIT) {
+            if (recentAudioUnderruns.shouldRecover(videoPlayer.totalBufferedDuration)) {
                 playbackHealthReported = true
                 triggerPlaybackDegraded("audio-underrun")
             }
@@ -1015,7 +1198,6 @@ class Media3VideoPlayer(
         private const val LIVE_OFFSET_TOLERANCE_MS = 600L
         private const val MAX_LIVE_OFFSET_ADJUSTMENT_ATTEMPTS = 4
         private const val MAX_RECOVERABLE_ERROR_RETRIES = 1
-        private const val AUDIO_UNDERRUN_LIMIT = 3
         internal fun requiresTvbHlsSession(route: ChannelRoute): Boolean =
             isTvbHlsSessionUrl(route.url)
     }
