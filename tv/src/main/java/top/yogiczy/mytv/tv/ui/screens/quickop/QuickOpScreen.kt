@@ -47,6 +47,7 @@ import top.yogiczy.mytv.tv.ui.material.LocalPopupManager
 import top.yogiczy.mytv.tv.ui.material.SimplePopup
 import top.yogiczy.mytv.tv.ui.rememberChildPadding
 import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelInfo
+import top.yogiczy.mytv.tv.ui.screens.channel.components.channelInfoWidth
 import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelNumber
 import top.yogiczy.mytv.tv.ui.screens.components.rememberScreenAutoCloseState
 import top.yogiczy.mytv.tv.ui.screens.datetime.components.DateTimeDetail
@@ -251,7 +252,7 @@ private fun QuickOpScreenBottom(
             ChannelInfo(
                 modifier = Modifier
                     .padding(start = childPadding.start, end = childPadding.end)
-                    .fillMaxWidth(0.64f)
+                    .channelInfoWidth(0.64f)
                     .tvPanel()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 channelProvider = currentChannelProvider,

@@ -1,6 +1,5 @@
 package top.yogiczy.mytv.tv.ui.screens.channel
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +34,7 @@ import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme
 import top.yogiczy.mytv.tv.ui.material.Snackbar
 import top.yogiczy.mytv.tv.ui.rememberChildPadding
 import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelInfo
+import top.yogiczy.mytv.tv.ui.screens.channel.components.channelInfoWidth
 import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelItemGrid
 import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelItemGroupList
 import top.yogiczy.mytv.tv.ui.screens.channel.components.ChannelNumber
@@ -172,7 +172,7 @@ private fun ChannelScreenBottom(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             ChannelInfo(
-                modifier = Modifier.padding(start = childPadding.start, end = childPadding.end).fillMaxWidth(0.68f),
+                modifier = Modifier.padding(start = childPadding.start, end = childPadding.end).channelInfoWidth(0.68f),
                 channelProvider = currentChannelProvider,
                 channelUrlIdxProvider = currentChannelUrlIdxProvider,
                 recentEpgProgrammeProvider = {
