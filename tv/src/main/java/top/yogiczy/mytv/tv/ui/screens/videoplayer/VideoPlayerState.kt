@@ -161,10 +161,10 @@ internal fun overdueInitialPlaylist(elapsedMs: Long, received: Boolean?): Boolea
 
 internal fun canExpireBlankRelay(
     elapsedMs: Long, quality: ChannelQuality?, missingPlaylist: Boolean, queuedMs: Long,
-    automaticRegionTune: Boolean, fallbackAvailable: Boolean,
+    automaticRelayTune: Boolean, fallbackAvailable: Boolean,
 ): Boolean = elapsedMs >= IptvPlaybackHealthPolicy.firstFrameTimeoutMs &&
     quality != null && quality != ChannelQuality.UHD_4K && quality != ChannelQuality.UNKNOWN &&
-    missingPlaylist && queuedMs == 0L && automaticRegionTune && fallbackAvailable
+    missingPlaylist && queuedMs == 0L && automaticRelayTune && fallbackAvailable
 
 // A player can report READY and advance the audio clock with no picture.
 // Only use this check while awaiting the first frame of an automatic relay retry.
@@ -322,7 +322,7 @@ class VideoPlayerState(
     private var degradedReported = false
     internal var hasReadyStallBackup: () -> Boolean = { false }
     internal var hasLiveFallback: () -> Boolean = { false }
-    internal var isAutomaticRegionTune: () -> Boolean = { false }
+    internal var canSwitchBlankRelay: () -> Boolean = { false }
     internal fun preferBackupForStall(reason: String): Boolean = preferStallTransport(
         reason,
         queuedMs = if (reason == "long-rebuffer" && hasRenderedFirstFrame) queuedLiveMs else -1L,
@@ -779,25 +779,7 @@ class VideoPlayerState(
                 // A faulty standby must never cancel the active player's watchdog.
                 false
             }
-            if (generation != playbackGeneration) return@launch
-            if (!ready) {
-                // Failed probes do not prove another feed is healthy. A blank
-                // HD tune may still use the ordinary fallback order once the
-                // normal first-frame deadline passes. Recheck after the wait.
-                if (!startup || !relayPlaylistOverdue || !isAutomaticRegionTune()) return@launch
-                val deadline = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
-                delay((deadline - (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(0L))
-                if (generation != playbackGeneration || degradedReported || hasTerminalRetry) return@launch
-                if (canExpireBlankRelay(
-                        SystemClock.elapsedRealtime() - startedAt, currentRoute?.quality,
-                        relayPlaylistOverdue, queuedLiveMs, isAutomaticRegionTune(), hasLiveFallback(),
-                    )
-                ) {
-                    missedRelayManifestDeadline = true
-                    reportPlaybackDegraded("first-frame-timeout")
-                }
-                return@launch
-            }
+            if (!ready || generation != playbackGeneration) return@launch
             // Only shorten the deadline for a relay with no playlist. Leave an
             // in-flight segment or slow decoder its original startup grace.
             if (startup && (currentRoute?.relayHls != true ||
@@ -823,6 +805,27 @@ class VideoPlayerState(
         firstFrameHealthJob = coroutineScope.launch {
             watchStandby(generation, startup = true)
             val deadline = currentFirstFrameTimeoutMs
+            val hdDeadline = IptvPlaybackHealthPolicy.firstFrameTimeoutMs
+            // A standby probe can finish before the playlist is overdue or
+            // still be pending at 15 s. It must not own the blank-HD timeout.
+            if (deadline > hdDeadline) launch blank@{
+                val startedAt = SystemClock.elapsedRealtime()
+                delay(hdDeadline)
+                if (generation != playbackGeneration || degradedReported || hasTerminalRetry) return@blank
+                val overdue = relayPlaylistOverdue
+                if (overdue && canExpireBlankRelay(
+                        elapsedMs = SystemClock.elapsedRealtime() - startedAt,
+                        quality = currentRoute?.quality,
+                        missingPlaylist = overdue,
+                        queuedMs = queuedLiveMs,
+                        automaticRelayTune = canSwitchBlankRelay(),
+                        fallbackAvailable = hasLiveFallback(),
+                    )
+                ) {
+                    missedRelayManifestDeadline = true
+                    reportPlaybackDegraded("first-frame-timeout")
+                }
+            }
             val checkpoint = IptvPlaybackHealthPolicy.longRebufferTimeoutMs
             if (relayCheckpoint != RelayCheckpoint.SKIP && deadline > checkpoint) {
                 delay(checkpoint)
@@ -1285,6 +1288,7 @@ class VideoPlayerState(
         onInterruptListeners.clear()
         hasReadyStallBackup = { false }
         hasLiveFallback = { false }
+        canSwitchBlankRelay = { false }
         clearDrain()
         onRelayDrain = { _, _ -> }
         cancelNeighbourWork()
