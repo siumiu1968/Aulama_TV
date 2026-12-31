@@ -85,6 +85,18 @@ class MainContentPlaybackRecoveryPolicyTest {
         assertFalse(bypassStaleFeed("source-error", true, false, true, true, false, missedManifestDeadline = true))
     }
 
+    @Test fun missingPlaylistAfterPlaybackMaySkipMirrorsButNeverOverrideManualSelection() {
+        fun bypass(auto: Boolean = true, independent: Boolean = true, overdue: Boolean = true) =
+            bypassStaleFeed(
+                "first-frame-timeout", auto, alreadyPlaying = true, independentBackup = independent,
+                previousRelayFailed = false, verified = false, missedManifestDeadline = overdue,
+            )
+        assertTrue(bypass())
+        assertFalse(bypass(overdue = false))
+        assertFalse(bypass(independent = false))
+        assertFalse(bypass(auto = false))
+    }
+
     @Test fun coldSourceErrorUsesAnAlreadyVerifiedIndependentBackupOnlyOnAutomaticLive() {
         assertTrue(bypassStaleFeed("source-error", true, false, true, false, true))
         assertFalse(bypassStaleFeed("source-error", true, false, true, true, false))

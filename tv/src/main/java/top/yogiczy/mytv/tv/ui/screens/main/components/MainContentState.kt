@@ -245,11 +245,13 @@ internal fun bypassStaleFeed(
     previousRelayFailed: Boolean, verified: Boolean, missedManifestDeadline: Boolean = false,
 ): Boolean {
     if (!automaticLive || !independentBackup) return false
+    // An unanswered manifest after the deadline is also a dead end on a
+    // channel that had rendered a picture before this particular attempt.
+    if (reason == "first-frame-timeout" && missedManifestDeadline) return true
     // A cold tune can also lose its upstream. A regional probe winning
     // early is not a timeout and must retain its place in the queue.
     if (!alreadyPlaying) return when (reason) {
-        "first-frame-timeout" -> verified || missedManifestDeadline
-        "source-error" -> verified
+        "first-frame-timeout", "source-error" -> verified
         else -> false
     }
     return when (reason) {
@@ -554,7 +556,7 @@ class MainContentState(
             _currentPlaybackEpgProgramme == null && activeNetworkScope == currentIptvNetworkScope(context) &&
                 (nextAllowedTransport() != null || (!isManualRoute && recoveryIndices().isNotEmpty()))
         }
-        videoPlayerState.isAutomaticRegionTune = { opening.awaitingPicture && canCheckRegionalBackup() }
+        videoPlayerState.canSwitchBlankRelay = { automaticLiveRecovery() || canCheckRegionalBackup() }
         videoPlayerState.cancelNeighbourWork = ::cancelNeighbours
         // During startup and recovery, use one of the two manifest checks
         // for an independent feed rather than racing only regional mirrors.
