@@ -43,12 +43,17 @@ import top.yogiczy.mytv.core.data.entities.epg.EpgProgramme.Companion.remainingM
 import top.yogiczy.mytv.core.data.entities.epg.EpgProgrammeRecent
 import top.yogiczy.mytv.core.data.utils.ChannelUtil
 import top.yogiczy.mytv.core.util.utils.isIPv6
+import top.yogiczy.mytv.tv.ui.screens.settings.LocalSettings
 import top.yogiczy.mytv.tv.ui.screens.videoplayer.player.VideoPlayer
 import top.yogiczy.mytv.tv.ui.theme.MyTVTheme
 import java.text.DecimalFormat
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+
+@Composable
+internal fun Modifier.channelInfoWidth(fraction: Float) =
+    fillMaxWidth(fraction * LocalSettings.current.adaptiveScale)
 
 @Composable
 fun ChannelInfo(

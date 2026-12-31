@@ -87,6 +87,10 @@ fun App(
     }
 
     val configuration = LocalConfiguration.current
+    val uiSettings = LocalSettingsCurrent(
+        uiFocusOptimize = settingsViewModel.uiFocusOptimize,
+        uiDensityScaleRatio = settingsViewModel.uiDensityScaleRatio,
+    )
     val doubleBackPressedExitState = rememberDoubleBackPressedExitState()
     var showDevicePairing by rememberSaveable { mutableStateOf(false) }
     var showLaunchBrand by remember { mutableStateOf(true) }
@@ -97,15 +101,10 @@ fun App(
         LocalAurora provides remember { AuroraScene() },
         LocalTvSounds provides sounds,
         LocalDensity provides Density(
-            density = LocalDensity.current.density * when (settingsViewModel.uiDensityScaleRatio) {
-                0f -> configuration.screenWidthDp.toFloat() / 960
-                else -> settingsViewModel.uiDensityScaleRatio
-            },
+            density = LocalDensity.current.density * uiSettings.densityScale(configuration.screenWidthDp),
             fontScale = LocalDensity.current.fontScale * settingsViewModel.uiFontScaleRatio,
         ),
-        LocalSettings provides LocalSettingsCurrent(
-            uiFocusOptimize = settingsViewModel.uiFocusOptimize,
-        ),
+        LocalSettings provides uiSettings,
     ) {
         Box(modifier = modifier.fillMaxSize().onPreviewKeyEvent {
             sounds?.key(it.nativeKeyEvent)
